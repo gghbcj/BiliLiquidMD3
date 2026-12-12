@@ -38,7 +38,6 @@ object LiquidGlassShader {
         uniform float3 uSurfaceTint;
         uniform float2 uPointerPos;
         uniform float uPointerBoost;
-        uniform float2 uTiltOffset;
 
         float sdRoundedBox(float2 p, float2 b, float r) {
             float2 q = abs(p) - b + float2(r);
@@ -71,16 +70,17 @@ object LiquidGlassShader {
 
             float inset = max(-dist, 0.0);
             float minDim = min(uSize.x, uSize.y);
-            // Restrained outer-bar bezel (keeps bar airy & clean so the floating water-drop lens pops!)
-            float shoulder = clamp(minDim * 0.24, 12.0, 26.0);
+            // Sculpted iOS 26 crystal bevel shoulder (28% curved edge, clean transparent center)
+            float shoulder = clamp(minDim * 0.28, 14.0, 30.0);
             float edgeFactor = clamp(1.0 - inset / shoulder, 0.0, 1.0);
             float bendProfile = edgeFactor * edgeFactor * (3.0 - 2.0 * edgeFactor);
 
             float2 n = sdNormal(p, halfSize, r);
-            float pullPx = uRefraction * bendProfile * clamp(minDim * 0.18, 9.0, 20.0);
+            float pullPx = uRefraction * bendProfile * clamp(minDim * 0.24, 12.0, 26.0);
 
-            float2 uvR = clamp(fragCoord - n * (pullPx * 1.04), float2(0.5), uSize - float2(0.5));
-            float2 uvG = clamp(fragCoord - n * (pullPx * 0.94), float2(0.5), uSize - float2(0.5));
+            // Refined resting RGB prism dispersion along the curved lip (visible even without pressing!)
+            float2 uvR = clamp(fragCoord - n * (pullPx * 1.08), float2(0.5), uSize - float2(0.5));
+            float2 uvG = clamp(fragCoord - n * (pullPx * 0.96), float2(0.5), uSize - float2(0.5));
             float2 uvB = clamp(fragCoord - n * (pullPx * 0.84), float2(0.5), uSize - float2(0.5));
 
             half4 sR = uBackdrop.eval(uvR);
@@ -88,42 +88,51 @@ object LiquidGlassShader {
             half4 sB = uBackdrop.eval(uvB);
             float3 col = float3(sR.r, sG.g, sB.b);
 
-            // Vivid chroma retention for translucent glass transmission
-            col = saturateColor(col, mix(1.26, 1.24, uIsDark));
+            // Vivid chroma retention so underlying video thumbnails gleam through crystal glass
+            col = saturateColor(col, mix(1.34, 1.28, uIsDark));
 
-            // Light mode: crisp airy frosted white glass (Coolapk / iOS 26 crystal clarity)
-            // Dark mode: sleek obsidian smoked crystal
-            float d = clamp(uDimStrength, 0.0, 0.38);
+            // Highlight-weighted cool crystal wash (keeps white cards crisp without milky fog)
+            float d = clamp(uDimStrength, 0.0, 0.36);
             col = col + d * col * (uGlassTint - col);
 
-            float bodyVeil = mix(0.46, 0.14, uIsDark);
+            // Crystal-clear balanced veil (0.18 light / 0.10 dark — never flat white frost!)
+            float bodyVeil = mix(0.18, 0.10, uIsDark);
             col = mix(col, uSurfaceTint, bodyVeil);
 
-            // Gyroscope-reactive specular rim light direction
-            float2 lightDir = normalize(float2(-0.32 + uTiltOffset.x * 0.90, -0.94 + uTiltOffset.y * 0.55));
-            float ndl = clamp(dot(-n, lightDir) * 0.5 + 0.5, 0.0, 1.0);
-            float tiltRimWeight = mix(0.24, 1.0, pow(ndl, 1.8));
+            // Sandwich thick-glass specular optics: dual-arc studio light + inner caustic band
+            float2 lightDir = normalize(float2(-0.34, -0.94));
+            float ndlTop = clamp(dot(-n, lightDir) * 0.5 + 0.5, 0.0, 1.0);
+            float ndlBot = clamp(dot(n, lightDir) * 0.5 + 0.5, 0.0, 1.0);
+            float dualArc = max(pow(ndlTop, 1.75), pow(ndlBot, 2.7) * 0.68);
 
             float rimWidth = mix(2.2, 2.0, uIsDark);
-            float rimBand = smoothstep(rimWidth + 0.5, 0.25, inset);
+            float rimBand = smoothstep(rimWidth + 0.5, 0.22, inset);
+            // Secondary inner reflection band (3.5..7.5px inward) gives unmistakable glass thickness!
+            float innerBand = smoothstep(8.0, 3.8, inset) * smoothstep(1.2, 3.8, inset) * mix(0.24, 0.20, uIsDark);
 
             float pDist = length(fragCoord - uPointerPos);
             float pRadius = max(uSize.x * 0.26, 56.0);
             float pointerFlare = exp(-(pDist * pDist) / (2.0 * pRadius * pRadius)) * uPointerBoost;
 
+            // Delicate top-lip crystal dome sheen
+            float2 topCenter = float2(uSize.x * 0.5, 0.0);
+            float2 sheenDelta = (fragCoord - topCenter) / float2(max(uSize.x * 0.56, 1.0), max(uSize.y * 0.32, 1.0));
+            float topSheen = clamp(1.0 - dot(sheenDelta, sheenDelta), 0.0, 1.0);
+            topSheen = topSheen * topSheen * mix(0.10, 0.12, uIsDark) * uRimIntensity;
+
             // Content-tinted caustics: rim absorbs subtle vibrant hue from underlying thumbnails
-            float3 causticHue = saturateColor(col, 1.85);
-            float3 rimLight = mix(float3(1.0), clamp(causticHue * 1.15 + float3(0.25), 0.0, 1.0), 0.22);
+            float3 causticHue = saturateColor(col, 1.9);
+            float3 rimLight = mix(float3(1.0), clamp(causticHue * 1.18 + float3(0.22), 0.0, 1.0), 0.28);
 
-            float fresnel = pow(edgeFactor, 4.2) * mix(0.16, 0.20, uIsDark);
-            float rimBase = mix(0.84, 0.54, uIsDark) * uRimIntensity;
-            float rimAlpha = clamp(rimBand * (rimBase * tiltRimWeight + pointerFlare * 0.45 * uRimIntensity), 0.0, 0.94);
+            float fresnel = pow(edgeFactor, 3.8) * mix(0.18, 0.22, uIsDark);
+            float rimBase = mix(0.88, 0.58, uIsDark) * uRimIntensity;
+            float rimAlpha = clamp(rimBand * (rimBase * dualArc + pointerFlare * 0.45 * uRimIntensity), 0.0, 0.96);
 
-            col = col + rimLight * (rimAlpha + fresnel * uRimIntensity);
+            col = col + float3(1.0) * (rimAlpha + topSheen) + rimLight * ((innerBand * dualArc + fresnel) * uRimIntensity);
 
             // Crisp hairline contour shadow at bottom edge for light-on-light legibility
             float ny = clamp(fragCoord.y / max(uSize.y, 1.0), 0.0, 1.0);
-            float outerHairline = smoothstep(1.8, 0.0, inset) * mix(0.14, 0.20, uIsDark) * mix(0.35, 1.0, ny);
+            float outerHairline = smoothstep(1.8, 0.0, inset) * mix(0.16, 0.22, uIsDark) * mix(0.40, 1.0, ny);
             col = clamp(col - float3(outerHairline), 0.0, 1.0);
 
             return half4(half3(col), half(shapeAlpha));
@@ -143,9 +152,9 @@ object LiquidGlassShader {
         uniform float uDispersion;
         uniform float uRimIntensity;
         uniform float uIsDark;
-        uniform float2 uTiltOffset;
         uniform float uRippleProgress;
         uniform float2 uRippleCenter;
+        uniform float uLensAlpha;
 
         float sdRoundedBox(float2 p, float2 b, float r) {
             float2 q = abs(p) - b + float2(r);
@@ -220,13 +229,13 @@ object LiquidGlassShader {
             col = saturateColor(col, chromaBoost);
 
             // Subtle crystal dome sheen inside droplet (never milky!)
-            float2 topCenter = float2(uSize.x * 0.5 + uTiltOffset.x * uSize.x * 0.22, uSize.y * 0.12);
+            float2 topCenter = float2(uSize.x * 0.5, uSize.y * 0.12);
             float2 domeDelta = (fragCoord - topCenter) / float2(max(uSize.x * 0.52, 1.0), max(uSize.y * 0.34, 1.0));
             float domeSheen = clamp(1.0 - dot(domeDelta, domeDelta), 0.0, 1.0);
             domeSheen = domeSheen * domeSheen * mix(0.10, 0.14, uIsDark) * uRimIntensity;
 
-            // 4. Gyroscope-reactive double specular rim (outer razor-sharp white + inner caustic band)
-            float2 lightDir = normalize(float2(-0.35 + uTiltOffset.x * 0.95, -0.92 + uTiltOffset.y * 0.60));
+            // 4. Studio double specular rim (outer razor-sharp white + inner caustic band)
+            float2 lightDir = normalize(float2(-0.35, -0.92));
             float ndlTop = clamp(dot(-n, lightDir) * 0.5 + 0.5, 0.0, 1.0);
             // Opposite-edge internal total reflection (gives real water-drop top+bottom bright arcs!)
             float ndlBot = clamp(dot(n, lightDir) * 0.5 + 0.5, 0.0, 1.0);
@@ -245,7 +254,8 @@ object LiquidGlassShader {
             float edgeShadow = smoothstep(1.6, 0.0, inset) * mix(0.16, 0.22, uIsDark) * mix(0.3, 1.0, ny);
             col = clamp(col - float3(edgeShadow), 0.0, 1.0);
 
-            return half4(half3(col), half(shapeAlpha));
+            float outA = shapeAlpha * clamp(uLensAlpha, 0.0, 1.0);
+            return half4(half3(col * outA), half(outA));
         }
     """
 

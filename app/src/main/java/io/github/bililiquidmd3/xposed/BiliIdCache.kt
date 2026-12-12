@@ -61,6 +61,8 @@ object BiliIdCache {
     @Volatile var itemRecycle: Int = 0; private set
     @Volatile var mainTopBgImageView: Int = 0; private set
     @Volatile var mineIcon: Int = 0; private set
+    @Volatile var mineModuleBg: Int = 0; private set
+    @Volatile var headLayout: Int = 0; private set
     @Volatile var widgetFrame: Int = 0; private set
     @Volatile var indicator: Int = 0; private set
 
@@ -171,6 +173,8 @@ object BiliIdCache {
             itemRecycle = res.getIdentifier("item_recycle", "id", pkg)
             mainTopBgImageView = res.getIdentifier("main_top_bg_imageview", "id", pkg)
             mineIcon = res.getIdentifier("icon", "id", pkg)
+            mineModuleBg = res.getIdentifier("mine_module_bg", "id", pkg)
+            headLayout = res.getIdentifier("head_layout", "id", pkg)
             widgetFrame = res.getIdentifier("widget_frame", "id", pkg)
             indicator = res.getIdentifier("indicator", "id", pkg)
 

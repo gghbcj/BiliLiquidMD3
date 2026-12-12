@@ -965,11 +965,38 @@ object Md3SurfaceAndOverlayHook {
         val density = ctx.resources.displayMetrics.density
         val radiusPx = (if (settings.isMd3) 20f else 18f) * density
 
+        // Prevent host MagicaSakura / async adapter binds from overwriting our clean card background
+        moduleCard.setTag(TAG_SUPPRESS_TINT, true)
+
+        // Strip Bilibili's blurry gray horizontalCardShadowUrl / mine_module_bg / 9-patch shadow frames
+        // that otherwise wrap the 4-icon shortcut bar (离线缓存/历史记录/我的收藏/稍后再看) in a thick gray box!
+        for (i in 0 until moduleCard.childCount) {
+            val child = moduleCard.getChildAt(i) ?: continue
+            val cid = child.id
+            if ((BiliIdCache.mineModuleBg != 0 && cid == BiliIdCache.mineModuleBg) ||
+                (BiliIdCache.vipShadow != 0 && cid == BiliIdCache.vipShadow) ||
+                (child !is ViewGroup && cid != BiliIdCache.itemRecycle && cid != BiliIdCache.headLayout)
+            ) {
+                child.visibility = View.GONE
+                child.background = null
+                if (child is android.widget.ImageView) {
+                    child.setImageDrawable(null)
+                }
+            }
+        }
+        // If moduleCard is wrapped inside an outer shadow container inside mine_recycle, strip its gray shadow too
+        val parentVg = moduleCard.parent as? ViewGroup
+        if (parentVg != null && (BiliIdCache.mineRecycle == 0 || parentVg.id != BiliIdCache.mineRecycle)) {
+            parentVg.background = null
+            parentVg.elevation = 0f
+            parentVg.setPadding(0, 0, 0, 0)
+        }
+
         val lp = moduleCard.layoutParams as? ViewGroup.MarginLayoutParams
         if (lp != null) {
             val hMargin = (12f * density).toInt()
             val vMargin = (6f * density).toInt()
-            if (lp.leftMargin != hMargin || lp.rightMargin != hMargin || lp.topMargin < vMargin) {
+            if (lp.leftMargin != hMargin || lp.rightMargin != hMargin || lp.topMargin < vMargin || lp.bottomMargin < vMargin) {
                 lp.leftMargin = hMargin
                 lp.rightMargin = hMargin
                 lp.topMargin = lp.topMargin.coerceAtLeast(vMargin)
@@ -978,25 +1005,52 @@ object Md3SurfaceAndOverlayHook {
             }
         }
 
-        moduleCard.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radiusPx
-            setColor(scheme.surfaceContainerLow)
-            if (settings.isMd3) {
-                setStroke(
-                    (1f * density).toInt().coerceAtLeast(1),
-                    Md3ColorScheme.withAlpha(scheme.outlineVariant, if (isDark) 0.45f else 0.58f)
-                )
+        // Headerless 4-icon shortcut row (离线缓存/历史记录/我的收藏/稍后再看):
+        // Keep completely transparent on the page surface (NO white card box!), while giving its
+        // 4 grid items symmetric bottom padding so the press highlight extends nicely below the labels.
+        val hasVisibleHeader = BiliIdCache.headLayout != 0 &&
+            moduleCard.findViewById<View>(BiliIdCache.headLayout)?.visibility == View.VISIBLE
+        if (!hasVisibleHeader) {
+            if (lp != null && (lp.leftMargin != 0 || lp.rightMargin != 0)) {
+                lp.leftMargin = 0
+                lp.rightMargin = 0
+                moduleCard.layoutParams = lp
             }
+            moduleCard.setPadding(0, (2f * density).toInt(), 0, (4f * density).toInt())
+            moduleCard.background = null
+            moduleCard.clipToOutline = false
+            moduleCard.elevation = 0f
+        } else {
+            if (moduleCard.paddingLeft > (4f * density).toInt() || moduleCard.paddingRight > (4f * density).toInt()) {
+                moduleCard.setPadding(0, (4f * density).toInt(), 0, (8f * density).toInt())
+            }
+            moduleCard.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = radiusPx
+                setColor(scheme.surfaceContainerLow)
+                if (settings.isMd3) {
+                    setStroke(
+                        (1f * density).toInt().coerceAtLeast(1),
+                        Md3ColorScheme.withAlpha(scheme.outlineVariant, if (isDark) 0.45f else 0.58f)
+                    )
+                } else if (!isDark) {
+                    setStroke(
+                        (0.75f * density).toInt().coerceAtLeast(1),
+                        Color.argb(14, 0, 0, 0)
+                    )
+                }
+            }
+            moduleCard.outlineProvider = sharedRoundOutline(radiusPx)
+            moduleCard.clipToOutline = true
+            moduleCard.elevation = 0f
         }
-        moduleCard.outlineProvider = sharedRoundOutline(radiusPx)
-        moduleCard.clipToOutline = true
-        moduleCard.elevation = if (!settings.isMd3 && !isDark) 1.5f * density else 0f
 
         // Harmonize monochrome service icons AND attach press feedback to every row/grid item inside @id/item_recycle
         if (BiliIdCache.itemRecycle != 0) {
             val itemRv = moduleCard.findViewById<ViewGroup>(BiliIdCache.itemRecycle)
             if (itemRv != null) {
+                itemRv.background = null
+                itemRv.elevation = 0f
                 polishMineServiceItems(itemRv, scheme, settings)
                 if (itemRv.getTag(TAG_MINE_RV_BOUND) != true) {
                     itemRv.setTag(TAG_MINE_RV_BOUND, true)
@@ -1039,8 +1093,28 @@ object Md3SurfaceAndOverlayHook {
         if (iconId != 0) {
             (item.findViewById<View>(iconId) as? android.widget.ImageView)?.setColorFilter(scheme.primary)
         }
+        // Horizontal 4-icon grid items (bili_layout_main_user_center_port_item.xml) have 12dp top margin on the icon
+        // but 0dp bottom padding below the label, making the press highlight look cut short at the bottom.
+        // Adding 10dp bottom padding + subtle horizontal inset makes the press highlight symmetrically balanced!
+        val screenW = item.resources.displayMetrics.widthPixels
+        val isGridItem = (item.layoutParams?.width ?: 0) in 1..(screenW / 2) ||
+            (item.width in 1..(screenW / 2)) ||
+            (item.parent as? ViewGroup)?.let { p -> p.childCount >= 4 && item.width <= p.width / 2 } == true
+        if (isGridItem) {
+            val padBottom = (10f * density).toInt()
+            if (item.paddingBottom < padBottom) {
+                item.setPadding(item.paddingLeft, item.paddingTop, item.paddingRight, padBottom)
+            }
+        }
         val itemRadius = (if (settings.isMd3) 14f else 12f) * density
-        item.foreground = createPressFeedbackDrawable(scheme, settings.isMd3, itemRadius)
+        val rawFeedback = createPressFeedbackDrawable(scheme, settings.isMd3, itemRadius)
+        val insetH = if (isGridItem) (4f * density).toInt() else 0
+        val insetV = if (isGridItem) (2f * density).toInt() else 0
+        item.foreground = if (insetH > 0 || insetV > 0) {
+            android.graphics.drawable.InsetDrawable(rawFeedback, insetH, insetV, insetH, insetV)
+        } else {
+            rawFeedback
+        }
     }
 
     /**

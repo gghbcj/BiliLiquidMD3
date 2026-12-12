@@ -2,8 +2,8 @@
 
 > **目标应用**：哔哩哔哩国际版 `com.bilibili.app.in`（`3.20.4`）  
 > **模块包名**：`io.github.bililiquidmd3`（LSPosed / Xposed 模块）  
-> **当前版本**：`v2.6.2-bili3.20.4`（`versionCode = 262`，`minSdk 29` / `targetSdk 35`）  
-> **当前产物**：`dist/BiliLiquidMD3-v2.6.2-bili3.20.4.apk`  
+> **当前版本**：`v2.8.1-bili3.20.4`（`versionCode = 281`，`minSdk 29` / `targetSdk 35`）  
+> **当前产物**：`dist/BiliLiquidMD3-v2.8.1-bili3.20.4.apk`  
 > **更新日期**：2026-12-12
 
 ---
@@ -99,6 +99,33 @@
   - **修复边缘抽搐与拉出屏幕外灰块**：计算手指局部坐标时扣除 `host.translationX` 消除整栏阻尼跟随的坐标反馈振荡；按水滴实时动态半宽（`getCurrentHalfWidth() + 2dp`）严格钳位左右边界，彻底杜绝越界截断与屏幕外灰块。
 - `v2.6.2`：
   - **修复悬浮底栏滚动自动隐藏（图标腰斩 & 半残停留）**：`setFloatingBarMinimized` 不再偏移 `@id/tab_icon`（彻底消除被 `@id/icon_layout` 截断下半截图标的问题），改为整条悬浮底栏纯 `translationY` 完整滑出屏幕底部并淡出（`alpha → 0f`），上划或滑回顶部时弹性浮现；同步将设置页开关文案更新为「悬浮底栏滚动自动隐藏」。
+- `v2.6.3`：
+  - **修复切回「首页」后底栏指示器自动回弹到「关注」**：移除对 `TabHost` 内部单参方法 `Z(int)` / `a0(int)` / `g0(int)` 的盲目 Hook（切回首页时宿主会以参数 `1` 调用内部角标/刷新方法，此前误将其当成目标 Tab 索引），改为仅 Hook `setCurrentItem(int)` 与 `c0(View, boolean, int)` 并统一以视觉真值 `getActiveTabIndex(tabHost)` 驱动指示器。
+- `v2.6.4`：
+  - **修复「我的」页首行快捷卡片（离线缓存 / 历史记录 / 我的收藏 / 稍后再看）厚灰阴影框**：剥离 B 站下发的 `horizontalCardShadowUrl` / `@id/mine_module_bg` / `@id/shadow` 及外层阴影容器残留，清零 `elevation` 与多余 9-patch 内边距，并用极细轮廓描边统一浅色卡片质感，使首行快捷卡片与下方「更多服务」卡片完全对齐一致。
+- `v2.6.5` → `v2.6.6`：
+  - **精修「我的」页 4 图标快捷入口**：保持无标题 4 图标行透明直贴页面底色（不加白色卡片底），同时为每个图标项补齐 `10dp` 底部内边距与 `4dp × 2dp` 居中内缩，使按压高亮（阴影）下部舒展对称；下方「更多服务」等带标题模块继续保留圆角白色分组卡片。
+- `v2.6.7`（120Hz 流畅度专项优化）：
+  - **彻底移除陀螺仪/重力传感器监听**：消除每 60ms 主线程传感器唤醒与 `RenderEffect` 频繁重建，改用固定 45° 工作室高光方向（零电量与帧率损耗）。
+  - **水滴透镜动静分离（滚动 GPU/CPU 开销直降 75%+）**：平时静止刷信息流时，`LiquidGlassLensView` 直接走零 `RenderNode` / 零 `saveLayer` / 零 `RenderEffect` 的原生硬件 2D 玻璃高光环，且滚动时不再联动重绘水滴；按下、点按切页或长按横滑瞬间无缝切入全血 AGSL 破框水滴凸透镜 + 1:1 锐利背景彩虹棱镜色散。
+  - **解耦 `blurNode` 缓存与降频空闲同步**：`blurNode` 模糊 `RenderEffect` 仅在模糊半径真正变化时创建一次；`preDrawListener` 静止兜底同步放宽至 `450ms`，无 `RecyclerView` 时的全树回退限频 `240ms`，彻底消除底栏刷新卡顿。
+- `v2.6.8`（静止态 iOS 26 水晶质感精修，零额外性能开销）：
+  - **外底栏清透水晶斜角与双层内反射**：将浅色外底栏 `bodyVeil` 从 `0.46` 降至清透平衡的 `0.18`（深色 `0.10`），强化 `28%` 3D 倒角弯曲折射与静止态微棱镜色散（`1.08 / 0.96 / 0.84`），叠加「外锐利双弧高光 + 内侧 `3.8..8px` 彩色焦散内反射带 + 顶部微穹顶光泽」三明治厚玻璃光学结构。
+  - **静止态选中胶囊升级为立体水晶穹顶**：`drawRestingGlassPill` 升级为「微抬升外轮廓线 + 三段式上亮/中透主题微光/下反光穹顶渐变 + 双弧镜面描边」，纯硬件 2D 绘制继续保持 120Hz 满帧。
+- `v2.6.9`（彻底根治底栏滚动刷新顿卡）：
+  - **原生 `RecyclerView.dispatchOnScrolled` 120Hz 直推刷新**：将当前滚动中的真实 `RecyclerView` 直接推送给 `LiquidGlassBackdropView.onFeedRecyclerScrolled(rv)`（即使关闭自动隐藏也生效），实时锁定 `cachedFeedRvRef` 并在当前 VSync 绘制前直接触发刷新，彻底消除 `ViewPager` 切换后锁错离屏列表退化成 2 FPS 兜底刷新与 `OnPreDrawListener` 延迟一帧的问题。
+- `v2.7.0`：
+  - **静止态底栏指示器回归纯净无色透明水晶玻璃**：移除 `drawRestingGlassPill` 中的主题色染色，与滑动/切换过程中的无色水滴透镜保持 100% 无缝视觉一致。
+- `v2.7.1`：
+  - **消除水滴透镜「白雾 ↔ 无色透明」单帧跳变割裂感**：在 `LENS_AGSL_SOURCE` 新增 `uLensAlpha` 预乘透明度输出，在 `LiquidGlassLensView` 中对 `drawRestingGlassPill(1 - lensBlend)` 与 `lensNode(uLensAlpha = lensBlend)` 执行平滑交叉渐变，同时将过渡期水滴白雾压低至 `0.16`，实现进出拖拽与点按切页的丝滑无缝过渡。
+- `v2.8.0`（酷安 120Hz 物理阻尼弹簧 + ColorOS 17 极光引擎二维可拖动底栏，MD3 与 Liquid Glass 双模式全覆盖）：
+  - **纯 Framework 120Hz 四通道物理弹簧引擎（`BottomBarSpringController.kt`）**：基于 `Choreographer.FrameCallback` + 240Hz 子步半隐式欧拉积分（零 AndroidX 依赖、零帧内对象分配、收敛后自动注销休眠零后台开销），统一驱动 `indicatorX`（跟手惯性 + `VelocityTracker` 甩动速度继承与轻甩跨格）、`barTx/barTy`（悬浮底栏二维弹性拉扯回弹）、`stretch`（速度驱动果冻拉长与体积守恒微收扁）及 `lensPop`（水滴弹出/药丸饱满度与点按中段平滑鼓起），全程支持飞行中无缝打断。
+  - **ColorOS 17 极光风整条悬浮底栏 360° 二维弹性可拖动**：在 Liquid Glass 与 MD3 悬浮胶囊底栏下，按住底栏任意位置向**上/下/左/右**拖动均可触发经典非线性橡皮筋阻尼（向上浮起至 `-18dp`、向下微沉至 `+10dp`、左右越界拉扯至 `±13dp`；MD3 悬浮底栏叠加密度果冻微缩放，Liquid Glass 保持 `scale=1` 零 `RenderNode` 风险并实时刷新折射画面），松手后整条底栏与指示器同步 Q 弹回位。
+  - **酷安风清脆阻尼调校 + 轻触感震动**：采用清脆灵动的极光/酷安弹簧阻尼参数；跨过 Tab 切换点触发 `SEGMENT_FREQUENT_TICK` / `CLOCK_TICK` 轻哒震动，拉入左右边缘越界区触发防抖 `GESTURE_START` 边缘微震。
+- `v2.8.1`（彻底根治「慢速滑动底栏延迟越来越大 & 顿卡」）：
+  - **同帧 `OnPreDraw` 直接同步录制 `RenderNode`（真正 0 帧延迟）**：将 `recordHardwareBackdrop()` 前置到 `preDrawListener` 内部同步执行（在 `RecyclerView`/`AppBarLayout` 完成本帧布局偏移之后、本帧 `draw()` 提交 RenderThread 之前），彻底消除过去只在 `preDraw` 里调 `invalidate()` 导致永远滞后 1–2 帧（且在 LTPO 屏慢滑降频时被放大成肉眼明显顿卡/拖影）的根源。
+  - **补齐 `computeFastMotionHash` 的 `rvLoc[0/1]` 与 `myLoc[0/1]` 窗口坐标盲区**：修复 `CoordinatorLayout` / `AppBarLayout` 折叠展开时仅通过 `offsetTopAndBottom` 移动列表（`scrollY` / `child.top` 不变、`dispatchOnScrolled` `dy == 0`）导致哈希死锁、被迫死等 `450ms` 兜底刷新的致命 Bug，同时移除误吞 `needsRecord` 的 `selfInvalidated` 分支。
+  - **精准锁定最大可见重叠滚动容器**：`resolveActiveFeedRecycler` 改为按与底栏水平重叠宽度最大且 `alpha > 0.05` 选择（防止 `ViewPager` 离屏预加载列表抢占），并同时兼容 `NestedScrollView` / `ScrollView`。
 
 ---
 

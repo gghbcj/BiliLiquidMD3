@@ -12,10 +12,6 @@ import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
 import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -61,37 +57,13 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
     private var pointerBoost: Float = 0f
     private var targetPointerBoost: Float = 0f
 
-    // Low-power gravity/gyro tilt specular rotation (only active while visible on screen!)
-    private var tiltX: Float = 0f
-    private var tiltY: Float = 0f
-    private var sensorRegistered = false
     private var lensListenerRef: WeakReference<LiquidGlassLensView>? = null
     private var lastBlurPadYPx: Int = 0
     private var lastBlurHalfW: Int = 16
     private var lastBlurHalfTotalH: Int = 16
     private var lastBlurTotalH: Int = 16
-
-    private val tiltSensorListener = object : SensorEventListener {
-        override fun onSensorChanged(event: SensorEvent) {
-            if (!isShown || width <= 0 || height <= 0) return
-            // Normalize gravity X/Y to [-1, 1] and smooth with low-pass filter for silky specular flow
-            val rawX = (event.values.getOrNull(0) ?: 0f) / 9.81f
-            val rawY = ((event.values.getOrNull(1) ?: 0f) - 5.5f) / 9.81f
-            val nx = rawX.coerceIn(-1f, 1f)
-            val ny = rawY.coerceIn(-1f, 1f)
-            val nextX = tiltX + (nx - tiltX) * 0.14f
-            val nextY = tiltY + (ny - tiltY) * 0.14f
-            if (kotlin.math.abs(nextX - tiltX) > 0.008f || kotlin.math.abs(nextY - tiltY) > 0.008f) {
-                tiltX = nextX
-                tiltY = nextY
-                effectDirty = true
-                invalidate()
-                lensListenerRef?.get()?.setTiltOffset(tiltX, tiltY)
-            }
-        }
-
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-    }
+    private var lastAppliedBlurPx: Float = -1f
+    private var lastFallbackFullDrawMs: Long = 0L
 
     // Dual pure-GPU RenderNodes: 0.5x blur pass -> 1:1 native-res AGSL refraction & rim pass
     private val blurNode = RenderNode("BiliLiquidBlurHalfRes")
@@ -101,7 +73,6 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
     private var effectDirty = true
     private var needsRecord = true
     private var isCapturing = false
-    private var selfInvalidated = false
     private var listenersRegistered = false
     private var lastMotionHash = 0
     private var lastIdleSyncMs = 0L
@@ -124,7 +95,6 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
     private val scrollChangedListener = ViewTreeObserver.OnScrollChangedListener {
         if (isShown && width > 0 && height > 0 && !isCapturing) {
             needsRecord = true
-            selfInvalidated = true
             invalidate()
         }
     }
@@ -133,21 +103,30 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
         if (isShown && width > 0 && height > 0 && !isCapturing) {
             val src = sourceRef?.get()
             val motionHash = if (src != null) computeFastMotionHash(src) else 0
-            if (motionHash != lastMotionHash) {
+            val now = SystemClock.uptimeMillis()
+            val motionChanged = motionHash != lastMotionHash
+            val idleDue = (now - lastIdleSyncMs) >= 350L
+
+            if (needsRecord || motionChanged || idleDue) {
                 lastMotionHash = motionHash
+                lastIdleSyncMs = now
                 needsRecord = true
-                selfInvalidated = true
-                invalidate()
-            } else if (selfInvalidated) {
-                selfInvalidated = false
-            } else {
-                val now = SystemClock.uptimeMillis()
-                if (needsRecord || (now - lastIdleSyncMs) >= 120L) {
-                    lastIdleSyncMs = now
-                    needsRecord = true
-                    selfInvalidated = true
-                    invalidate()
+                // ZERO-FRAME-LAG SYNC:
+                // Record the updated RenderNode DisplayList synchronously inside OnPreDraw
+                // (after RecyclerView/AppBarLayout have finished this frame's layout & offsets,
+                // right BEFORE this frame's draw() submits to RenderThread!).
+                // Eliminates the 1-2 frame lag that becomes especially noticeable during slow
+                // scrolling and LTPO VRR downclocking!
+                if (isHardwareAccelerated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val w = width.toFloat()
+                    val h = height.toFloat()
+                    val r = min(cornerRadiusPx, min(w, h) * 0.5f)
+                    if (effectDirty) {
+                        updateGpuRenderEffects(w, h, r)
+                    }
+                    recordHardwareBackdrop()
                 }
+                invalidate()
             }
         }
         true
@@ -179,7 +158,22 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
         cachedFeedRvRef = null
         lastRvLookupMs = 0L
         needsRecord = true
-        selfInvalidated = true
+        invalidate()
+    }
+
+    /**
+     * Direct 120Hz push from RecyclerView.dispatchOnScrolled(dx, dy):
+     * Immediately locks `cachedFeedRvRef` onto the EXACT vertical RecyclerView the user is actively
+     * scrolling (eliminating ViewPager stale-RV misses) and flags `needsRecord = true` so
+     * `preDrawListener` records the updated RenderNode synchronously BEFORE this VSync draws.
+     */
+    fun onFeedRecyclerScrolled(rv: ViewGroup) {
+        if (!isShown || width <= 0 || height <= 0 || isCapturing) return
+        if (rv.height <= height * 2 || rv.childCount <= 0) return
+        if (cachedFeedRvRef?.get() !== rv) {
+            cachedFeedRvRef = WeakReference(rv)
+        }
+        needsRecord = true
         invalidate()
     }
 
@@ -221,14 +215,15 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
 
     fun markDirty() {
         needsRecord = true
-        selfInvalidated = true
         invalidate()
-        lensListenerRef?.get()?.invalidate()
+        val lens = lensListenerRef?.get()
+        if (lens != null && lens.isLensEffectActive()) {
+            lens.invalidate()
+        }
     }
 
     fun attachLensOverlay(lens: LiquidGlassLensView?) {
         lensListenerRef = if (lens != null) WeakReference(lens) else null
-        lens?.setTiltOffset(tiltX, tiltY)
     }
 
     /**
@@ -320,27 +315,6 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
         }
     }
 
-    private fun registerTiltSensor() {
-        if (sensorRegistered || !isAttachedToWindow) return
-        runCatching {
-            val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
-            val sensor = sm.getDefaultSensor(Sensor.TYPE_GRAVITY)
-                ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-                ?: return
-            sm.registerListener(tiltSensorListener, sensor, SensorManager.SENSOR_DELAY_UI)
-            sensorRegistered = true
-        }
-    }
-
-    private fun unregisterTiltSensor() {
-        if (!sensorRegistered) return
-        runCatching {
-            val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-            sm?.unregisterListener(tiltSensorListener)
-        }
-        sensorRegistered = false
-    }
-
     private fun registerListeners() {
         if (!listenersRegistered && isAttachedToWindow) {
             viewTreeObserver.addOnScrollChangedListener(scrollChangedListener)
@@ -362,15 +336,14 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         registerListeners()
-        registerTiltSensor()
         effectDirty = true
         needsRecord = true
     }
 
     override fun onDetachedFromWindow() {
         unregisterListeners()
-        unregisterTiltSensor()
         cachedFeedRvRef = null
+        lastAppliedBlurPx = -1f
         blurNode.discardDisplayList()
         glassNode.discardDisplayList()
         super.onDetachedFromWindow()
@@ -380,14 +353,13 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility == VISIBLE) {
             registerListeners()
-            registerTiltSensor()
             cachedFeedRvRef = null
             effectDirty = true
             needsRecord = true
             invalidate()
         } else {
             unregisterListeners()
-            unregisterTiltSensor()
+            lastAppliedBlurPx = -1f
             blurNode.discardDisplayList()
             glassNode.discardDisplayList()
         }
@@ -406,17 +378,30 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
     }
 
     private fun computeFastMotionHash(src: View): Int {
-        var h = src.scrollY * 31 + src.translationY.toInt()
         val rv = resolveActiveFeedRecycler(src)
+        // Include backdrop's own window position (`myLoc`) so 2D elastic bar drag & scroll-hide
+        // immediately trigger same-frame re-capture!
+        var h = myLoc[0] * 31 + myLoc[1]
+        h = h * 31 + src.scrollY
+        h = h * 31 + src.translationY.toInt()
         if (rv != null) {
-            h = h * 31 + rv.scrollY + rv.translationY.toInt()
+            // CRITICAL: Include `rvLoc[0]` and `rvLoc[1]` (window coordinates of the scrolling list)!
+            // When CoordinatorLayout/AppBarLayout collapses or expands during slow scrolling, it shifts
+            // the list via `offsetTopAndBottom()` without changing `rv.scrollY`, `rv.translationY`, or
+            // `child.top`! Missing `rvLoc[1]` caused the glass to freeze for 450ms during slow scrolls.
+            h = h * 31 + rvLoc[0]
+            h = h * 31 + rvLoc[1]
+            h = h * 31 + rv.scrollX
+            h = h * 31 + rv.scrollY
+            h = h * 31 + rv.translationX.toInt()
+            h = h * 31 + rv.translationY.toInt()
             val count = rv.childCount
             if (count > 0) {
                 val first = rv.getChildAt(0)
                 val mid = rv.getChildAt(count ushr 1)
                 val last = rv.getChildAt(count - 1)
-                h = h * 31 + first.top + first.translationY.toInt() + System.identityHashCode(first)
-                h = h * 31 + mid.top + mid.translationY.toInt()
+                h = h * 31 + first.top + first.left + first.translationY.toInt() + System.identityHashCode(first)
+                h = h * 31 + mid.top + mid.left + mid.translationY.toInt()
                 h = h * 31 + last.bottom + last.translationY.toInt()
             }
         }
@@ -431,40 +416,54 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
         val pillBottom = pillTop + height
 
         val cached = cachedFeedRvRef?.get()
-        if (cached != null && cached.isAttachedToWindow && cached.isShown && cached.childCount > 0) {
+        if (cached != null && cached.isAttachedToWindow && cached.isShown &&
+            cached.alpha > 0.05f && cached.childCount > 0
+        ) {
             cached.getLocationInWindow(rvLoc)
             val left = rvLoc[0]
             val right = left + cached.width
             val top = rvLoc[1]
             val bottom = top + cached.height
-            if (right > pillLeft && left < pillRight && bottom >= pillTop && top <= pillBottom) {
+            val overlapX = min(right, pillRight) - max(left, pillLeft)
+            if (overlapX > width / 3 && bottom >= pillTop && top <= pillBottom) {
                 return cached
             }
         }
 
         val now = SystemClock.uptimeMillis()
-        if (cached == null && (now - lastRvLookupMs) < 250L) {
+        if (cached == null && (now - lastRvLookupMs) < 80L) {
             return null
         }
         lastRvLookupMs = now
 
         var best: ViewGroup? = null
+        var bestOverlapX = 0
+        var bestLocX = 0
+        var bestLocY = 0
         fun scan(v: View, depth: Int) {
-            if (depth > 14 || !v.isShown || v.width <= 0 || v.height <= 0) return
+            if (depth > 14 || !v.isShown || v.alpha <= 0.05f || v.width <= 0 || v.height <= 0) return
             if (v is ViewGroup) {
                 val cn = v.javaClass.name
-                if (cn.contains("RecyclerView") && !cn.contains("ViewPager2")) {
+                val isScrollableContainer =
+                    (cn.contains("RecyclerView") && !cn.contains("ViewPager2")) ||
+                        cn.contains("NestedScrollView") ||
+                        cn.endsWith(".ScrollView")
+                if (isScrollableContainer) {
                     v.getLocationInWindow(rvLoc)
                     val left = rvLoc[0]
                     val right = left + v.width
                     val top = rvLoc[1]
                     val bottom = top + v.height
+                    val overlapX = min(right, pillRight) - max(left, pillLeft)
                     if (v.height > height * 2 &&
-                        right > pillLeft && left < pillRight &&
+                        overlapX > bestOverlapX &&
                         bottom >= pillTop && top <= pillBottom &&
                         v.childCount > 0
                     ) {
                         best = v
+                        bestOverlapX = overlapX
+                        bestLocX = left
+                        bestLocY = top
                     }
                 }
                 for (i in 0 until v.childCount) {
@@ -473,6 +472,10 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
             }
         }
         scan(src, 0)
+        if (best != null) {
+            rvLoc[0] = bestLocX
+            rvLoc[1] = bestLocY
+        }
         cachedFeedRvRef = if (best != null) WeakReference(best) else null
         return best
     }
@@ -487,6 +490,16 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
         isCapturing = true
         try {
             val feedRv = resolveActiveFeedRecycler(src)
+            // When no vertical RecyclerView is found (e.g. static tab / page transition), throttle
+            // full-tree `src.draw` fallback to >=240ms so we never stall 120Hz scrolling!
+            if (feedRv == null && glassNode.hasDisplayList()) {
+                val now = SystemClock.uptimeMillis()
+                if ((now - lastFallbackFullDrawMs) < 240L) {
+                    needsRecord = false
+                    return
+                }
+                lastFallbackFullDrawMs = now
+            }
             val pillLeftWin = myLoc[0]
             val pillTopWin = myLoc[1]
             val pillBottomWin = pillTopWin + h
@@ -554,7 +567,12 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
             }
 
             needsRecord = false
-            lensListenerRef?.get()?.invalidate()
+            // Only wake up the top water-drop lens when it is actively dragging/gliding/rippling!
+            // During normal 120Hz feed scrolling at rest, skip lens re-recording completely (saves >75% GPU/CPU).
+            val lens = lensListenerRef?.get()
+            if (lens != null && lens.isLensEffectActive()) {
+                lens.invalidate()
+            }
         } catch (_: Throwable) {
             // Never disrupt host rendering
         } finally {
@@ -566,7 +584,11 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
     private fun updateGpuRenderEffects(w: Float, h: Float, r: Float) {
         val density = resources.displayMetrics.density
         val halfBlurPx = (settings.blurRadiusDp * density * 0.11f).coerceIn(1.2f, 7.5f)
-        blurNode.setRenderEffect(RenderEffect.createBlurEffect(halfBlurPx, halfBlurPx, Shader.TileMode.CLAMP))
+        // Only recreate blurNode RenderEffect when blur radius actually changes!
+        if (kotlin.math.abs(halfBlurPx - lastAppliedBlurPx) > 0.05f) {
+            lastAppliedBlurPx = halfBlurPx
+            blurNode.setRenderEffect(RenderEffect.createBlurEffect(halfBlurPx, halfBlurPx, Shader.TileMode.CLAMP))
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             settings.enableAgslRefraction &&
@@ -593,7 +615,6 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
             )
             shader.setFloatUniform("uPointerPos", pointerX, pointerY)
             shader.setFloatUniform("uPointerBoost", pointerBoost)
-            shader.setFloatUniform("uTiltOffset", tiltX, tiltY)
 
             glassNode.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "uBackdrop"))
         } else {

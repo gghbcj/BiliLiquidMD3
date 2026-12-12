@@ -66,11 +66,14 @@ class LiquidGlassLensView(context: Context) : View(context) {
     // Animated physical states (zero layout passes!)
     private var dragProgress: Float = 0f // 0 = rest, 1 = popped overflowing water-drop
     private var velocityStretch: Float = 0f // 0..0.16 horizontal stretch during fast slide
-    private var tiltX: Float = 0f
-    private var tiltY: Float = 0f
     private var rippleProgress: Float = 0f
     private var rippleCenterXInHost: Float = 0f
     private var rippleCenterYInHost: Float = 0f
+
+    fun isLensEffectActive(): Boolean =
+        dragProgress > 0.01f ||
+            velocityStretch > 0.005f ||
+            (rippleProgress > 0.001f && rippleProgress < 0.999f)
 
     private var dragAnimator: ValueAnimator? = null
     private var rippleAnimator: ValueAnimator? = null
@@ -137,16 +140,6 @@ class LiquidGlassLensView(context: Context) : View(context) {
         }
     }
 
-    fun setTiltOffset(tx: Float, ty: Float) {
-        if (kotlin.math.abs(tx - tiltX) > 0.006f || kotlin.math.abs(ty - tiltY) > 0.006f) {
-            tiltX = tx
-            tiltY = ty
-            if (isShown && width > 0 && height > 0) {
-                invalidate()
-            }
-        }
-    }
-
     fun getCurrentHalfWidth(): Float {
         val density = resources.displayMetrics.density
         val dpProgress = dragProgress.coerceIn(0f, 1.12f)
@@ -156,7 +149,8 @@ class LiquidGlassLensView(context: Context) : View(context) {
     }
 
     fun setDragProgressImmediate(progress: Float) {
-        dragProgress = progress.coerceIn(0f, 1.12f)
+        dragAnimator?.cancel()
+        dragProgress = progress.coerceIn(0f, 1.15f)
         invalidate()
     }
 
@@ -224,9 +218,10 @@ class LiquidGlassLensView(context: Context) : View(context) {
         val density = resources.displayMetrics.density
         val dpProgress = dragProgress.coerceIn(0f, 1.12f)
         // Popped droplet expands smoothly both horizontally (+14% + velocity stretch) and vertically
-        // (+22dp -> overflows 6dp above and 6dp below the 64dp bar!)
+        // (+22dp -> overflows 6dp above and 6dp below the 64dp bar!) with subtle volume-preserving squash.
         val curW = (restWidthPx * (1f + 0.14f * dpProgress + velocityStretch)).coerceIn(48f * density, vw)
-        val curH = (restHeightPx + 22f * density * dpProgress).coerceIn(42f * density, vh)
+        val squashY = restHeightPx * velocityStretch * 0.28f
+        val curH = (restHeightPx + 22f * density * dpProgress - squashY).coerceIn(40f * density, vh)
         val insetX = (vw - curW) * 0.5f
         val insetY = (vh - curH) * 0.5f
         val radius = min(curW, curH) * 0.5f
@@ -236,6 +231,28 @@ class LiquidGlassLensView(context: Context) : View(context) {
 
         val backdrop = backdropRef?.get()
         val tabContainer = tabContainerRef?.get()
+
+        // Smooth cross-fade factor between colorless resting crystal pill (0) and full AGSL water-drop (1)
+        // Eliminates any 1-frame snap/flash when entering or exiting drag/tap animations!
+        val dragBlend = ((dragProgress - 0.01f) / 0.34f).coerceIn(0f, 1f)
+        val rippleBlend = if (rippleProgress > 0.001f && rippleProgress < 0.999f) {
+            kotlin.math.sin(rippleProgress * Math.PI).toFloat() * 0.70f
+        } else {
+            0f
+        }
+        val lensBlend = max(dragBlend, rippleBlend).coerceIn(0f, 1f)
+
+        // Performance fast-path: when resting (normal 120Hz feed scrolling with finger off the bar),
+        // draw the crisp zero-saveLayer, zero-RenderNode colorless crystal pill directly on Canvas!
+        if (lensBlend <= 0.005f) {
+            drawRestingGlassPill(canvas, insetX, insetY, curW, curH, radius, alphaScale = 1f)
+            return
+        }
+
+        // During transition (0 < lensBlend < 1), draw fading resting pill underneath for seamless morph
+        if (lensBlend < 0.995f) {
+            drawRestingGlassPill(canvas, insetX, insetY, curW, curH, radius, alphaScale = 1f - lensBlend)
+        }
 
         if (canvas.isHardwareAccelerated &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -255,7 +272,8 @@ class LiquidGlassLensView(context: Context) : View(context) {
                     curH = curH,
                     radius = radius,
                     lensLeftInHost = lensLeftInHost,
-                    lensTopInHost = lensTopInHost
+                    lensTopInHost = lensTopInHost,
+                    lensAlpha = lensBlend
                 )
                 return
             } catch (_: Throwable) {
@@ -279,7 +297,8 @@ class LiquidGlassLensView(context: Context) : View(context) {
         curH: Float,
         radius: Float,
         lensLeftInHost: Float,
-        lensTopInHost: Float
+        lensTopInHost: Float,
+        lensAlpha: Float
     ) {
         val iw = max(2, curW.toInt())
         val ih = max(2, curH.toInt())
@@ -289,21 +308,18 @@ class LiquidGlassLensView(context: Context) : View(context) {
         val rec = lensNode.beginRecording(iw, ih)
         try {
             // 1. Draw the SHARP 1:1 scrolling feed cards inside the water-drop lens!
-            //    This is the Coolapk / iOS 26 secret: sharp thumbnail edges entering the curved bezel
-            //    refract and split into vivid, unmistakable RGB rainbow prism caustics (never blurry mush!).
             val dpClamped = dragProgress.coerceIn(0f, 1.1f)
-            if (dpClamped > 0.08f) {
+            if (dpClamped > 0.05f) {
                 backdrop.drawSharpFeedForLens(rec, lensLeftInHost, lensTopInHost, curW, curH)
             } else {
-                // At rest: blend crisp feed with subtle frosted glass veil so resting tab label stays ultra-readable
                 backdrop.drawCachedBlurForLens(rec, lensLeftInHost, lensTopInHost)
             }
 
-            // 2. Keep the popped water-drop crystal clear (very light veil only when resting, ~10% when dragging)
+            // 2. Keep the water-drop crystal clear & colorless throughout the entire transition (never milky white!)
             val veilAlpha = if (scheme.isDark) {
-                ((0.26f - 0.18f * dpClamped).coerceIn(0.06f, 0.28f) * 255f).toInt()
+                ((0.12f - 0.06f * dpClamped).coerceIn(0.04f, 0.14f) * 255f).toInt()
             } else {
-                ((0.52f - 0.40f * dpClamped).coerceIn(0.10f, 0.54f) * 255f).toInt()
+                ((0.16f - 0.08f * dpClamped).coerceIn(0.06f, 0.18f) * 255f).toInt()
             }
             barVeilPaint.color = if (scheme.isDark) {
                 Color.argb(veilAlpha, Color.red(scheme.surfaceContainerLow), Color.green(scheme.surfaceContainerLow), Color.blue(scheme.surfaceContainerLow))
@@ -315,7 +331,6 @@ class LiquidGlassLensView(context: Context) : View(context) {
             rec.drawRect(0f, max(0f, barTopInLens), curW, min(curH, barBottomInLens), barVeilPaint)
 
             // 3. Draw Tab icons & labels inside the lens tinted with scheme.primary via GPU saveLayer
-            //    (ZERO view mutations, ZERO invalidate loops — creates Coolapk's exact split-color refraction!)
             if (tabContainer != null && tabContainer.isShown && tabContainer.width > 0 && tabContainer.height > 0) {
                 val layerCount = rec.saveLayer(0f, 0f, curW, curH, accentLayerPaint)
                 try {
@@ -340,13 +355,13 @@ class LiquidGlassLensView(context: Context) : View(context) {
         shader.setFloatUniform("uDispersion", dispersion)
         shader.setFloatUniform("uRimIntensity", settings.rimIntensity)
         shader.setFloatUniform("uIsDark", if (scheme.isDark) 1f else 0f)
-        shader.setFloatUniform("uTiltOffset", tiltX, tiltY)
         shader.setFloatUniform("uRippleProgress", rippleProgress)
         shader.setFloatUniform(
             "uRippleCenter",
             (rippleCenterXInHost - lensLeftInHost).coerceIn(0f, iw.toFloat()),
             (rippleCenterYInHost - lensTopInHost).coerceIn(0f, ih.toFloat())
         )
+        shader.setFloatUniform("uLensAlpha", lensAlpha)
 
         lensNode.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "uLensContent"))
 
@@ -354,6 +369,74 @@ class LiquidGlassLensView(context: Context) : View(context) {
         canvas.translate(insetX, insetY)
         canvas.drawRenderNode(lensNode)
         canvas.restore()
+    }
+
+    /**
+     * Sculpted resting crystal-dome active indicator drawn directly on hardware Canvas
+     * (0 RenderNode, 0 saveLayer, 0 RenderEffect allocations -> 120Hz locked during scrolling!).
+     * Renders a subtle lifted contour hairline + 3-stop crystal dome gradient + dual-arc specular rim.
+     */
+    private fun drawRestingGlassPill(
+        canvas: Canvas,
+        insetX: Float,
+        insetY: Float,
+        curW: Float,
+        curH: Float,
+        radius: Float,
+        alphaScale: Float = 1f
+    ) {
+        val aScale = alphaScale.coerceIn(0f, 1f)
+        if (aScale <= 0.005f) return
+        val density = resources.displayMetrics.density
+        val sc = { v: Int -> (v * aScale).toInt().coerceIn(0, 255) }
+
+        // 1. Subtle outer contour halo so the colorless crystal capsule visibly sits lifted inside the glass trough
+        drawRect.set(insetX, insetY + 0.6f * density, insetX + curW, insetY + curH + 0.6f * density)
+        fallbackRimPaint.shader = null
+        fallbackRimPaint.strokeWidth = 1.0f * density
+        fallbackRimPaint.color = if (scheme.isDark) Color.argb(sc(54), 0, 0, 0) else Color.argb(sc(22), 15, 23, 42)
+        canvas.drawRoundRect(drawRect, radius, radius, fallbackRimPaint)
+
+        // 2. Pure colorless crystal dome gradient fill (100% neutral transparent glass, zero accent tint!)
+        drawRect.set(insetX, insetY, insetX + curW, insetY + curH)
+        clipPath.reset()
+        clipPath.addRoundRect(drawRect, radius, radius, Path.Direction.CW)
+        fallbackFillPaint.shader = LinearGradient(
+            insetX, insetY, insetX, insetY + curH,
+            if (scheme.isDark) {
+                intArrayOf(
+                    Color.argb(sc(54), 255, 255, 255),
+                    Color.argb(sc(14), 255, 255, 255),
+                    Color.argb(sc(34), 255, 255, 255)
+                )
+            } else {
+                intArrayOf(
+                    Color.argb(sc(132), 255, 255, 255),
+                    Color.argb(sc(26), 255, 255, 255),
+                    Color.argb(sc(92), 255, 255, 255)
+                )
+            },
+            floatArrayOf(0f, 0.50f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(clipPath, fallbackFillPaint)
+        fallbackFillPaint.shader = null
+
+        // 3. Crisp dual-arc white specular rim stroke (bright top lip + airy sides + bottom internal reflection)
+        val strokePx = 1.45f * density
+        fallbackRimPaint.strokeWidth = strokePx
+        fallbackRimPaint.shader = LinearGradient(
+            insetX, insetY, insetX, insetY + curH,
+            intArrayOf(
+                Color.argb(sc(if (scheme.isDark) 175 else 248), 255, 255, 255),
+                Color.argb(sc(if (scheme.isDark) 52 else 98), 255, 255, 255),
+                Color.argb(sc(if (scheme.isDark) 118 else 198), 255, 255, 255)
+            ),
+            floatArrayOf(0f, 0.50f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        drawRect.inset(strokePx * 0.5f, strokePx * 0.5f)
+        canvas.drawRoundRect(drawRect, radius, radius, fallbackRimPaint)
     }
 
     private fun drawFallbackLens(
