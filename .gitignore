@@ -1,0 +1,23 @@
+# Gradle & Kotlin caches
+.gradle/
+.kotlin/
+build/
+app/build/
+
+# Local environment & signing secrets
+local.properties
+keystore.properties
+*.jks
+*.keystore
+
+# Built APK artifacts (publish via Releases instead of Git history)
+dist/*.apk
+*.apk
+*.ap_
+*.aab
+
+# IDE & OS files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BiliLiquid MD3</string>
+    <string name="xposed_description">哔哩哔哩国际版 (com.bilibili.app.in 3.20.4) 界面重构模块：支持纯正 Material Design 3 或 Apple Liquid Glass 二选一风格切换</string>
+</resources>

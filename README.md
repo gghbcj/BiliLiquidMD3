@@ -1,0 +1,26 @@
+# BiliLiquid MD3 (`v2.5.1-bili3.20.4`)
+
+针对 **哔哩哔哩国际版 (`com.bilibili.app.in` 3.20.4)** 定制的 LSPosed / Xposed 界面重构模块，内置 **二选一互斥设计语言切换**：
+
+- **模式 A：纯正 Material Design 3（Material You / Expressive）**
+  - 系统莫奈动态取色 / 哔哩樱粉 / 海蓝 / 翡翠绿语义色板（零玻璃模糊与镜面描边）。
+  - **双形态底栏可选**：全宽贴底不透明 `surfaceContainer` 导航栏（`64dp × 32dp` 图标药丸）或 **M3 Expressive 悬浮胶囊底栏**（64dp 不透明 `surfaceContainerHigh` 胶囊 + `1dp` 描边）。
+  - 支持底栏**长按/横滑实时切换**、悬浮底栏**滚动自动收缩**与弹性滑动动画、全站 MD3 `RippleDrawable` 涟漪状态层。
+  - 扁平不透明 MD3 顶栏 + `surfaceContainerHigh` 28dp 胶囊搜索框 + 稀疏顶栏 Tab 视觉真居中。
+  - 首页双列/动态卡片、视频详情互动区与评论输入弹窗、播放器管理抽屉主题色匹配、搜索 8dp/12dp 标签芯片、历史/收藏/个人空间、「我的」页分组卡片、MD3 Grouped 设置页及 28dp 弹窗与 `ModalBottomSheet`。
+
+- **模式 B：纯正 Apple Liquid Glass（iOS 26 风格）**
+  - 纯净中性白/深空黑高对比底布 + 冰川蓝 / 哔哩粉红 / 系统强调色。
+  - 悬浮液态玻璃胶囊底栏：纯 GPU 双 `RenderNode` 120Hz 背景捕获 + Android 13+ AGSL `RuntimeShader` 实时 SDF 折射、RGB 色散、高光加权压暗与镜面高光环；内置清透水晶 / 平衡磨砂 / 深邃黑曜三套光学预设。
+  - 支持底栏**长按/横滑切换**、**滚动自动收缩**、速度感知果冻形变、焦点高光实时追随与 `CLOCK_TICK` 触感反馈；全站配备纯正 iOS Touch Highlight 按压反馈。
+  - iOS 26 Inset Grouped 设置页、18dp 净面卡片、多层高光液态玻璃搜索胶囊与 Android 12+ 窗口级硬件背景模糊弹窗。
+  - 内置设置页**配置 JSON 一键导入/导出**、**环境/Hook 诊断信息报告**与**跨版本反混淆自适应探测**（支持可选 `keystore.properties` 独立 Release 签名）。
+
+## 安装与使用
+
+1. 安装 `dist/BiliLiquidMD3-v2.5.1-bili3.20.4.apk`。
+2. 在 **LSPosed Manager** 中启用 **BiliLiquid MD3**，勾选作用域 `com.bilibili.app.in`。
+3. 打开 **BiliLiquid MD3** 选择 **Material Design 3** 或 **Liquid Glass**（二选一），调节专属选项并查看实时预览。
+4. 切回或重启 **哔哩哔哩** 生效（支持部分配置热重载，切换核心模式建议重启 B 站）。
+
+> 详细开发演进与排障记录见 [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)。

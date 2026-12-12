@@ -1,0 +1,244 @@
+# BiliLiquid MD3 开发记录、路线图与排障日志
+
+> **目标应用**：哔哩哔哩国际版 `com.bilibili.app.in`（`3.20.4`）  
+> **模块包名**：`io.github.bililiquidmd3`（LSPosed / Xposed 模块）  
+> **当前版本**：`v2.5.1-bili3.20.4`（`versionCode = 251`，`minSdk 29` / `targetSdk 35`）  
+> **当前产物**：`dist/BiliLiquidMD3-v2.5.1-bili3.20.4.apk`  
+> **更新日期**：2026-12-12
+
+---
+
+## 一、已开发内容
+
+### 1. 核心架构：双设计语言严格互斥（二选一）
+
+通过 `UiStyleMode` 实现 **Material Design 3** 与 **Apple Liquid Glass** 彻底隔离，绝不混搭：
+
+| 维度 | Material Design 3 (`MATERIAL_DESIGN_3`) | Apple Liquid Glass (`LIQUID_GLASS`) |
+| :--- | :--- | :--- |
+| **色彩体系** | 系统 Monet 动态取色 / 樱粉 / 海蓝 / 翡翠绿（完整 tonal roles，浅色 `secondaryContainer` 带 `colorDelta < 38` 对比度保底） | 纯净 iOS 26 中性底布（浅色 `#F2F2F7`/`#FFFFFF`，深色 `#000000`/`#1C1C1E`）+ 冰川蓝 / 哔哩粉 / 系统强调色 |
+| **底部导航栏** | 全宽贴底不透明 `surfaceContainer`（锁定像素高度 `76dp + navBottom`）+ 精确包裹图标的 `64dp × 32dp` `secondaryContainer` 药丸指示器 | 64dp 悬浮圆角胶囊底栏 + 双 `RenderNode` GPU 实时背景捕获 + Android 13+ AGSL SDF 折射/色散/镜面描边 + 按压/拖拽果冻形变液态镜片 + 触感反馈 |
+| **顶栏与搜索栏** | 扁平不透明 MD3 顶栏 + 无描边 `surfaceContainerHigh` 28dp 胶囊搜索框 | 轻磨砂顶栏 + 镜面描边玻璃胶囊搜索栏 |
+| **卡片与列表** | MD3 色调圆角卡片 + `1dp` `outlineVariant` 描边 + M3 `RippleDrawable` 涟漪状态层 | 18dp 连续圆角高对比度净面卡片 |
+| **弹窗与浮层** | 28dp 不透明 M3 `Dialog` / 带 `32dp × 4dp` 拖动手柄的 `ModalBottomSheet` | Android 12+ 硬件窗口级背景模糊弹窗 / 浮层 |
+| **玻璃模糊效果** | 完全禁用（零模糊、零折射、零镜面高光） | 完整开启（含 Crystal / Balanced / Obsidian 三套光学预设） |
+
+### 2. 已完成源码模块清单
+
+- **配置与热重载**
+  - `app/src/main/java/io/github/bililiquidmd3/config/ModuleConfig.kt`：定义 `UiStyleMode`、`Md3ColorSource`、`LiquidAccentMode`、`LiquidGlassPreset`、`ModuleSettings`，支持 `XSharedPreferences` 及 `reloadIfChanged()` 切回自动热重载。
+- **视觉与 GPU 渲染引擎**
+  - `app/src/main/java/io/github/bililiquidmd3/design/Md3ColorPalette.kt`：互斥 MD3 语义色板与 iOS 26 中性高对比色板，支持纯黑 AMOLED 深色覆盖。
+  - `app/src/main/java/io/github/bililiquidmd3/design/LiquidGlassShader.kt`：Android 13+ AGSL `RuntimeShader`，实现 `sdRoundedBox` 解析法线、26% 凸面斜角折射肩、RGB 色散（`1.00 / 0.89 / 0.78`）、彩度增强、高光加权压暗（`out = c + d*c*(tint - c)`，浅色零白雾）、顶部镜面高光环与指尖辉光。
+  - `app/src/main/java/io/github/bililiquidmd3/design/LiquidGlassBackdropView.kt`：纯 GPU 双 `RenderNode` 120Hz 引擎（0.5× `blurNode` + 1:1 `glassNode`），自动定位并缓存当前可见垂直 `RecyclerView`（过滤水平 `ViewPager` 离屏页），仅重绘与底栏重叠的 2–4 张卡片，复用预分配 `IntArray(2)`，并在 `onWindowVisibilityChanged` 时自动休眠。
+- **Xposed 宿主逆向与 Hook 层**（全部使用纯 Android Framework API，避免 AndroidX 类加载冲突）
+  - `app/src/main/java/io/github/bililiquidmd3/xposed/MainHook.kt`：模块入口，处理自身激活状态自检（`ModuleStatus`），作用域限定 `com.bilibili.app.in` 主进程。
+  - `app/src/main/java/io/github/bililiquidmd3/xposed/BiliIdCache.kt`：一次性解析并缓存 `com.bilibili.app.in` 关键 View ID（`content`, `tab_background`, `bottom_tab_divider`, `container`, `tab_text`, `tab_icon`, `icon_layout`, `normal_ll`, `main_top_bg`, `main_top_layout`, `expand_search`, `app_bar`, `toolbar_tabs`, `header_info_vip_entrance`, `shadow`, `search_input_layout`, `fake_input_layout`, `real_input_layout`, `input_layout`）。
+  - `app/src/main/java/io/github/bililiquidmd3/xposed/BiliTokenRegistry.kt`：映射 100+ 已验证 `3.20.4` 色彩资源名（`Wh0`, `Ga0..Ga10`, `Pi1..Pi6`, `Bg1..Bg3`, `Text1..Text4`, `theme_color_*`, `daynight_color_*`, `bottom_sheet_daynight_color_*` 等）至原始 `SparseIntArray`（`resId -> Role.ordinal`）。
+  - `app/src/main/java/io/github/bililiquidmd3/xposed/hooks/ThemeColorHook.kt`：零反射热路径颜色拦截（`Resources.getColor/getColorStateList`、MagicaSakura `gp1.m`、`tv.danmaku.bili.ui.theme.b`、`cm3.a`、`Garb`），预构建 `IntArray` 与 `Array<ColorStateList>` 查表；同步 B 站应用内夜间模式状态（`tv.danmaku.bili.ui.theme.a.j(Context)`、`Garb.isNightTheme(Context)`，Hook `a.o` / `a.r` / `gp1.m.u`）。
+  - `app/src/main/java/io/github/bililiquidmd3/xposed/hooks/LiquidNavigationHook.kt`：重构 `com.bilibili.lib.homepage.widget.TabHost`、顶栏 `HomeAppBarLayout`、`@id/expand_search` 与 `HomePagerSlidingTabStrip`；实现液态镜片拖拽控制器与 `HapticFeedbackConstants.CLOCK_TICK` 触感反馈；锁定 `@id/container` 透明及旧背景隐藏；基于视觉真值（`tab_icon.isSelected` 与 `c0` 记录的容器索引）精准定位激活 Tab。
+  - `app/src/main/java/io/github/bililiquidmd3/xposed/hooks/Md3SurfaceAndOverlayHook.kt`：Edge-to-Edge 系统栏与窗口背景同步（跳过全屏视频/直播播放页）、`Activity.onResume` 热重载、统一 `View.onAttachedToWindow()` 样式分发（共享 `ViewOutlineProvider` 缓存 + 签名去重）、首页 Pegasus 卡片圆角/描边/MD3 涟漪、`HomeUserCenterFragment`（我的页）暗色大会员横幅重绘 + 服务卡片分组 + 图标统一着色、搜索/视频详情评论胶囊输入框、Dialog 与 PopupWindow 重塑。
+- **模块设置界面**
+  - `app/src/main/java/io/github/bililiquidmd3/ui/SettingsActivity.kt`、`LiquidPreviewStage.kt`、`ModuleStatus.kt`：MD3 风格设置页，支持模式切换、实时双模式预览舞台、三套 Liquid Glass 光学预设及滑块/开关调节。
+
+### 3. 版本演进概览
+
+- `v1.0.0`：初版脚手架，基于 `bilibili_3.20.4.apks` 完成色彩、导航栏、卡片与弹窗 Hook。
+- `v1.1.0`：将 MD3 与 Liquid Glass 重构为**严格二选一互斥模式**，并拆分预览与配置项。
+- `v1.2.0`：修复 `@id/tab_background` 遮挡、`@id/container` 定位、B 站应用内夜间模式同步与 `View.onAttachedToWindow` 统一分发。
+- `v1.3.0`：修复浅色首页状态栏黑条、顶栏 Tab 切模式残留、浅色 MD3 药丸对比度与「我的」页同步刷新。
+- `v1.4.0` → `v1.6.0`：从 CPU 软件模糊迁移至纯 GPU 双 `RenderNode` 架构；修复 MD3 `TabHost` 高度撑满全屏白屏及药丸垂直居中偏移。
+- `v2.0.0`：全面性能优化（`BiliIdCache`、`SparseIntArray` + 预构建色表、选择性仅绘制 2–4 张重叠卡片、预分配数组、休眠机制、热重载、`ViewOutlineProvider` 缓存）及视觉增强（三套光学预设、按压拖拽果冻镜片 + 触感反馈、MD3 涟漪、我的页分组卡片、搜索/评论胶囊）。
+- `v2.0.1`：修复 `Application.onCreate` 过早调用 B 站内部类导致的启动卡死闪退。
+- `v2.0.2`：Hook `TabHost.V()` 并加锁拦截 `setBackgroundColor`/`setImageDrawable`，彻底阻止底栏被刷白。
+- `v2.1.0`：修复切换深浅色时 Liquid Glass 指示器跳到「关注」的 Bug；精确匹配 `@id/header_info_vip_entrance` 解决深色「我的」页粉色大会员横幅。
+- `v2.2.0`（第 2 波第一阶段）：
+  - **顶栏稀疏 Tab 视觉真居中 + 接缝修复**：在 `HomePagerSlidingTabStrip` 刚体平移补偿右侧频道菜单按钮造成的偏左（文字、下划线、点击区完全同步，多 Tab 自动退回滚动），统一 `@id/tabs_layout` 与顶栏背景色，柔化 `@id/divider`。
+  - **动态页（关注 Tab）精确卡片化**：锁定 `@id/following_card_root` 与 `@id/dy_list`，适配圆角卡片、描边/涟漪及内嵌转发/视频/评论子卡圆角。
+  - **视频详情页（非播放区）精修**：零侵入播放器区，统一 `@id/content_container` / `@id/tabs_back_board` / `@id/fl_bottom_container`，精确区分横向推荐视频卡（圆角封面 + 柔和分割线 + MD3 涟漪）。
+  - **搜索发现标签芯片化**：精确拦截 `@id/tag_name`，按 MD3 8dp Assist Chip / Liquid Glass 16dp 胶囊芯片重塑并支持切模式即时刷新。
+  - **「我的」页精确 ID 化**：基于 `@id/mine_recycle` → 模块卡片 → `@id/item_recycle` → `@id/icon` 替代启发式猜测，消除首帧闪烁并统一模块分组卡片与主色图标。
+- `v2.2.1`：
+  - **补齐 MD3 & Liquid Glass 全局按压反馈**：MD3 为底栏 Tab（胶囊 `RippleDrawable` + 微缩放）、我的页所有菜单子项/VIP 卡补齐涟漪；Liquid Glass 为所有卡片、芯片、我的页、搜索/评论条及底栏 Tab 补齐纯正 iOS Touch Highlight `StateListDrawable` + 点按微弹性缩放与触感反馈。
+  - **设置页升级为真·Inset Grouped List**：精准识别 `bili_app_layout_preference.xml` 等设置行（不再被首页双列卡片逻辑误伤成逐行独立大胶囊），按视觉邻接动态计算组首/组中/组尾圆角、16dp 左右缩进、零杂乱阴影与组内发丝分割线。
+- `v2.3.0`：
+  - **MD3 双形态底栏切换**：在设置页与实时预览舞台新增「贴边导航栏（Docked）」与「悬浮胶囊栏（Floating）」二选一（悬浮形态采用纯正不透明 `surfaceContainerHigh` 64dp 胶囊 + `1dp outlineVariant` 描边 + 温和抬升投影，绝不混入玻璃模糊）。
+  - **MD3 & Liquid Glass 统一长按/横滑切换与弹性滑动动画**：重构触摸控制器直接挂在每个 Tab 项上（彻底解决子 View 吞掉 `ACTION_MOVE` 导致拖拽失效的问题），支持长按 `180ms` 或直接横滑进入实时跟手滑移态（速度感知弹性形变、跨 Tab `CLOCK_TICK` 触感反馈、实时预高亮与微弹、松手弹簧落位切页）；普通点击切换也全面升级为带弹性拉伸波的丝滑平移轨迹，并同步驱动 LG 焦点高光游走。
+- `v2.4.0`（第 2 波完整收官）：
+  - **彻底修复底部弹窗上方“神秘区域”**：重构 `hookDialogsAndPopups()`，新增 `resolveDialogSurfaceTarget` 与 `peelTransparentShell` 精确剥离透明 `CoordinatorLayout` / `touch_outside` 包裹壳，直达 `@id/design_bottom_sheet` 或真实贴底实体面板后再涂色与裁剪，并防止重复插入拖动手柄。
+  - **悬浮底栏滚动自动收缩（Scroll-to-Minimize）**：同时支持 Liquid Glass 与 MD3 悬浮胶囊底栏，通过纯 Framework `ViewTreeObserver` 监测活跃垂直 `RecyclerView` 滚动方向，下划 `>48dp` 平滑微缩并淡出标签，上划 `>24dp` / 滑回顶部 / 触摸底栏立刻弹簧展开（带独立开关）。
+  - **长尾页面全覆盖**：基于 `base.apk` 精确 ID 补齐历史记录（`@id/cover_layout`）、收藏夹与收藏项（`@id/cover_11`、`@id/flWrapper`）、个人空间视频卡（`@id/stats_layout` + `@id/cover`）的圆角封面与双模式按压反馈。
+  - **LG 顶栏搜索胶囊轻量 AGSL 光学升级**：新增 `SEARCH_CAPSULE_AGSL` / `LiquidCapsuleRimDrawable`（API 33+，零背景捕获 `<0.05ms`），渲染解析 SDF 凸面斜角镜面高光环、微彩散折射边与玻璃纵深渐变。
+  - **配置导入/导出与环境诊断面板**：支持 JSON 一键导出剪贴板、粘贴导入配置，以及查看/复制完整环境、API/AGSL 支持度、目标 B 站版本与参数诊断报告。
+- `v2.4.1`：
+  - **彻底修复热切换 MD3 ↔ LG 闪退**：将搜索胶囊由 `Paint.setShader(RuntimeShader)` 改为纯硬件加速多层光学 `LayerDrawable`（零 HWUI/Skia 原生崩风险）；所有 `active*` 弱引用追踪列表在热刷新时改为快照遍历并逐项 `runCatching` 防 `ConcurrentModificationException`；为滚动收缩监听补齐 `isAlive` 检查与异常隔离。
+  - **去除 MD3 底部弹窗双重横杠**：递归扫描弹窗顶部 `48dp` 区域内任意嵌套原生短横杠，命中即不再重复添加 `TAG_DRAG_HANDLE`。
+  - **精修搜索历史与搜索发现标签块**：为 `@id/tag_name` 显式补齐舒适圆角胶囊内边距与最小高度（弥补替换 9-patch XML 导致的 padding 丢失），并新增对 `@id/title_container`（搜索发现双列词条）的 MD3/LG 卡片与按压反馈统一美化。
+- `v2.4.2`：
+  - **彻底根治 Liquid Glass 从搜索/视频页返回及热切换闪退，并让滚动自动收缩真正生效**：彻底删除永久挂在 `@id/content` 上与 `LiquidGlassBackdropView` 冲突的 `ViewTreeObserver.OnScrollChangedListener`，改用原生 `RecyclerView.dispatchOnScrolled(int, int)` 精准监听同窗口垂直列表真实位移 `dy`（关闭开关零开销、零介入）；收缩动画改为纯 `translationY` 下沉 + 标签淡出（绝不缩放含 GPU `RenderNode` 的 `TabHost`）；合并统一 `TabHost` 的 `OnApplyWindowInsetsListener`；为所有 `view.post` 补齐 `isAttachedToWindow` 守卫与 `runCatching`；搜索胶囊回归单层高光渐变 `GradientDrawable`。
+- `v2.5.0`：
+  - **视频详情互动区与评论输入弹窗精修**：区分单行假输入胶囊与多行真实评论输入区（`@id/real_input_layout` / `@id/edit_container` 改用 16dp 圆角 + `14dp × 10dp` 舒适内边距，不再裁切提示词和光标），美化 `@id/input_container` 顶部圆角面板，将评论「发布」按钮（`@id/send`）与充电/评论操作栏同步为主题主色与按压反馈。
+  - **播放器右侧管理抽屉主题色精准匹配**：在 `BiliTokenRegistry` 新增 25+ 品牌粉与播放器暗色多状态 `ColorStateList`（`PLAYER_SELECTED_TEXT`：选中=`darkScheme.primary`，未选中=`#E5E5EA` 柔白），并定向着色 `@id/setting_parent` / `@id/panel_content` 内的 `Switch`/`CompoundButton` 轨道与选中项文本（零侵入 `SurfaceView` 与全屏播放窗口），彻底告别「自动连播 / 不开启 / 不循环」残留粉色。
+  - **长期维护与防官方升级失效**：新增 `BiliClassResolver`（快路径 3.20.4 + 反射签名自适应反推 MagicaSakura `ThemeUtils`、`switchColor` 实现类及夜间模式方法）与 `HookDiagnostics` 异常诊断记录器；`app/build.gradle.kts` 支持可选 `keystore.properties` 独立 Release 签名并附 `keystore.properties.example` 模板。
+- `v2.5.1`：
+  - **Jetpack Compose 全局主题色引擎接入（`ThemeColorHook.hookComposeThemeColors`）**：逆向定位 B 站 3.20.4 现代 Compose 页面统一色板 `com.bilibili.compose.theme.a`（被 `PublishHalfScreenComposeKt` 评论弹窗、`PlayerSettingComposeKt` 横屏播放设置抽屉及 `DanmakuSettingsComposeKt` 弹幕设置抽屉共同使用），Hook `b()`（`Pi5`）、`c()`（`Brand_pink`）、`b0()`（`Pi4`）、`m()`（`Brand_pink_thin`）、`a0()`（`Pi1`）、`Z()`（`Pi0`）、`e()`（`Brand_blue`）与 `n(String)`，支持热切换实时响应；一举消除评论弹窗「发布」按钮/光标粉色，以及横屏播放设置抽屉「不开启 / 自动连播 / 不循环」粉色残留。
+  - **彻底修复评论输入弹窗灰框平切与全屏展开断层**：`Md3SurfaceAndOverlayHook.hookDialogsAndPopups()` 与 `peelTransparentShell()` 新增 Jetpack Compose 宿主守卫（`ComposeView` / `AndroidComposeView` / `AndroidViewsHandler` / `ViewFactoryHolder` / `LightPublishEdit` / `EditText`），阻止底栏弹窗涂色逻辑穿透 Compose 透明壳误涂内嵌 `LightPublishEdit` 包装器。
+  - **横屏弹幕设置抽屉图标与滑块完整配色（消除蓝粉撞色）**：基于 `base.apk` 精确 ID（`@id/player_block_basic`、`@id/options_block_group`、`@id/danmaku_section_settings`、`@id/danmaku_settings_group`、`@id/seekbar_container`）及 `PlayerMinMaxLabelSeekBar`/`Box` 控件，为「按类型屏蔽」6 个 `CheckBox` 的 `drawableTop` 施加 `SRC_IN` 选中态主题着色（选中=主题主色，未选中=纯白），并为不透明度/显示区域/字体大小/速度 `SeekBar` 同步着色 `android.R.id.progress` 与 `thumb`（且 Hook `setEnabled` 防止宿主 `clearColorFilter()` 还原粉色）；同步补齐 `BiliTokenRegistry` 30+ 个遗漏的 `Pi5_u` / `pink` / `selector_bplayer_*` Token。
+
+---
+
+## 二、待开发与后续计划
+
+### 1. 待真机验证（当前最高优先级）
+
+- [ ] **`v2.5.1` 实机验收**：
+  - 视频详情页点击评论框弹出多行输入弹窗时，「哎哟，不错哦，发条评论吧」提示词与光标拥有舒适内边距不再贴边，右下角「发布」按钮已同步当前主题主色（非粉色）。
+  - 全屏/横屏播放器点开右侧管理抽屉时，「定时关闭：不开启」「循环播放：不循环」及「自动连播」开关均已匹配当前主题暗色主色，且视频播放画面零干扰。
+  - 其余核心页面（首页、动态、搜索、设置、我的、底部滑切与滚动自动收缩）继续保持零闪退流畅运行。
+
+### 2. 长期维护说明
+
+- 如需使用独立证书对外发布，复制 [keystore.properties.example](keystore.properties.example) 为 `keystore.properties` 并填入证书信息即可，未配置时默认回退 debug keystore 方便本地覆盖安装。
+- 升级新版 `com.bilibili.app.in` 后，`BiliClassResolver` 会自动按签名反推 MagicaSakura 与夜间模式类，并在 `XposedBridge.log` 输出解析结果便于核查。
+
+### 4. 工程、配置与文档完善
+
+- [ ] **更新 `README.md`**：目前 `README.md` 仍停留在 `v1.1.0` 描述，待 `v2.1.0` 验证稳定后同步更新功能说明、截图、安装步骤与版本日志。
+- [ ] **设置页体验完善**：增加一键复位默认配置、调试日志开关（便于用户反馈异常时抓取关键 Hook 状态）及生效提示。
+- [ ] **构建环境说明固化**：在文档中注明本机使用便携工具链（JDK 21 + Android SDK 35）的编译与 `apksigner` 校验流程。
+
+---
+
+## 三、问题出现与解决方法（排障全记录）
+
+### 问题 1：MD3 与 Liquid Glass 视觉混搭（`v1.0.0`）
+- **现象**：同时开启了 MD3 取色与液态玻璃悬浮底栏，设计语言不纯粹。
+- **根因**：初版将两者作为叠加开关而非互斥主题。
+- **解决方法**：在 `ModuleConfig.kt` 引入 `UiStyleMode`（`MATERIAL_DESIGN_3` / `LIQUID_GLASS`）二选一枚举，彻底拆分色板（`Md3ColorPalette.kt`）、导航栏渲染路径（`applyPureMd3NavigationBar` vs `applyPureLiquidGlassBottomBar`）、弹窗策略与设置页预览。
+
+### 问题 2：液态玻璃底栏被白/黑方块遮挡约 80%、MD3 药丸卡死在中间 Tab 且出现灰底矩形（`v1.1.0`）
+- **现象**：底栏上方盖着不透明块；MD3 药丸对不准左右 Tab；每个 Tab 项自带灰色矩形底纹。
+- **根因**：反编译 `bili_app_layout_tab_host.xml` 后发现 `TabHost` 内部有独立 `ImageView` `@id/tab_background`（字段 `f`）与分割线 `TintView` `@id/bottom_tab_divider`（字段 `h`）；此前误把外层垂直 `LinearLayout` 当成水平 Tab 容器 `@id/container`（字段 `a`）；Tab 项 `TintFrameLayout` 保留了自带背景/前景。
+- **解决方法**：精准定位字段 `a` / `@id/container`，隐藏并锁定 `f` 与 `h`，清空每个 Tab 项的 `background` 与 `foreground`（`LiquidNavigationHook.kt`）。
+
+### 问题 3：深色模式状态栏文字黑底黑字、首页搜索栏与卡片未生效（`v1.1.0`）
+- **现象**：B 站内切换深色后系统状态栏文字仍是黑色；首页卡片圆角和搜索栏样式未应用。
+- **根因**：
+  1. B 站应用内夜间模式独立于 Android 系统 `uiMode`，只读 `Configuration.UI_MODE_NIGHT_MASK` 会误判。
+  2. `HomeAppBarLayout`、`ForegroundConstraintLayout`、`RoundCircleFrameLayout`、`TagView` 等子类未覆写 `onAttachedToWindow()`，直接 Hook 子类该方法静默失效；且卡片底部有内置 4dp 白块 `TintView`。
+- **解决方法**：
+  1. 在 `ThemeColorHook.kt` 通过 `tv.danmaku.bili.ui.theme.a.j(Context)` 与 `Garb.isNightTheme(Context)` 同步 B 站真实夜间状态，并 Hook `a.o`、`a.r`、`gp1.m.u`。
+  2. 改为单一全局 Hook `android.view.View.onAttachedToWindow()` 进行类型分发（`Md3SurfaceAndOverlayHook.kt`），并通过 `TAG_SUPPRESS_TINT` 抑制卡片底部白块。
+
+### 问题 4：浅色首页顶部黑条、切深浅色后顶栏 Tab 与「我的」底部残留旧色、浅色 MD3 药丸几乎看不见（`v1.2.0`）
+- **现象**：隐藏 `main_top_bg` 后露出黑色窗口底色；切换深浅色时局部控件不刷新；部分 ROM 上 Monet `a2_100` 过浅导致浅色药丸与背景融为一体。
+- **根因**：窗口与根容器未涂覆 `scheme.surface`；`HomePagerSlidingTabStrip` 被硬编码背景色；`HomeUserCenterFragment` 根节点未纳入主题刷新追踪；缺少浅色 `secondaryContainer` 对比度兜底。
+- **解决方法**：同步粉刷 `windowBackground` / `decorView` / `coordinatorLayout` / `main_top_layout`；保持 `HomePagerSlidingTabStrip` 透明；用弱引用集合追踪活动 `HomeUserCenterFragment` 与卡片在切模式时统一刷新；在 `Md3ColorPalette.kt` 增加 `colorDelta < 38` 对比度保底算法。
+
+### 问题 5：浅色 Liquid Glass 滑动后变成纯白且不再恢复、深色下玻璃内部明显卡顿（`v1.3.0` → `v1.5.0`）
+- **现象**：浅色模式下稍微滑动信息流，玻璃底栏变纯白卡死；深色虽不变白但内部刷新率很低、顿卡严重。
+- **根因**：
+  1. 早期使用软件 `Bitmap` Canvas 捕获视图树，遇到 Fresco `Bitmap.Config.HARDWARE` 硬件位图会绘制失败/变白，且 CPU `fastStackBlur` 受限导致低帧率。
+  2. 迁至硬件渲染初期，Motion Hash 检测被 `ViewPager2$RecyclerViewImpl` 干扰提前返回，退化到低频刷新，且全树 `draw()` 开销过大；浅色模式下叠加白色雾面层（`bodyVeil`）也会把内容洗白。
+- **解决方法**：彻底重写 `LiquidGlassBackdropView.kt` 为纯 GPU 双 `RenderNode` 架构（0.5× `blurNode` + 1:1 `glassNode`），定位并缓存当前屏内活跃垂直 `RecyclerView`，仅重绘与底栏区域重叠的 2–4 张卡片；将浅色 `bodyVeil` 设为 `0.0`，采用高光加权压暗（`dimStrength = 0.26`），实现 120Hz 流畅且通透不发白。
+
+### 问题 6：MD3 模式下偶发全屏纯色白屏 & 底栏指示器比例不协调（`v1.5.0`）
+- **现象**：打开后全屏铺满淡紫/白色底，内容全部被盖住；正常显示时 MD3 药丸偏下或把文字也框进去。
+- **根因**：在 `CoordinatorLayout` 中将 `TabHost` 设为 `WRAP_CONTENT`，而其内部不透明背景层 `opaqueBg` 设为 `MATCH_PARENT`，触发布局测量撑满全屏；药丸 `translationY` 未扣除 `tabHost.paddingTop`。
+- **解决方法**：将 `TabHost` 与 `TAG_MD3_OPAQUE_BG` 强制锁定为精确像素高度 `76dp + navBottom`；药丸垂直坐标扣除 `paddingTop` 并微调图标与文字间距，使其严格包裹图标区域（`64dp × 32dp`）。
+
+### 问题 7：打开 B 站卡启动页随后闪退（`v2.0.0`）
+- **现象**：升级 `v2.0.0` 后，无论 MD3 还是 Liquid Glass，打开 B 站均卡在 Splash 启动页然后闪退。
+- **根因**：在 `Application.onCreate` 的 `afterHookedMethod` 中调用了 `warmUpPalettes(app)` -> `tv.danmaku.bili.ui.theme.a.j(app)`。由于 `afterHookedMethod` 执行在 `HiltApplication.onCreate()` 第一行 `super.onCreate()` 返回之后，此时 B 站内部的 `BiliBase` / `Xpref` 尚未初始化完成，触发空指针/初始化异常崩溃。
+- **解决方法**：（`v2.0.1`）移除 `Application.onCreate` 中所有对 B 站内部类的调用；将 `syncNightModeState(activity)` 延后至 `Activity.onCreate`（`beforeHookedMethod`）安全执行；用 `runCatching` 保护 `reloadIfChanged()` 并移除危险的主动 `gp1.m.u(activity, null)` 调用。
+
+### 问题 8：MD3 和 Liquid Glass 底栏再次被刷成纯白并盖住指示器（`v2.0.1`）
+- **现象**：运行后底栏恢复为不透明纯白条，把底部玻璃层和 MD3 指示器彻底盖住。
+- **根因**：进一步分析 `TabHost` DEX 字节码发现，除 `TabHost.X(Garb, boolean)` 外，还存在未 Hook 的 `TabHost.V()`，其内部直接执行 `a.setBackgroundColor(WHITE)`，而 `@id/container`（字段 `a`）层级高于我们插入在 index `0`/`1` 的背景与指示器层。
+- **解决方法**：（`v2.0.2`）补齐 `TabHost.V()` Hook，并在 `LiquidNavigationHook.kt` 增加底层属性锁：`TAG_LOCK_TRANSPARENT`（拦截 `View.setBackgroundColor` 强制保持透明）与 `TAG_LOCK_GONE`（拦截 `ImageView.setImageDrawable` 阻止旧背景复活）。
+
+### 问题 9：切换浅色/深色模式时，Liquid Glass 指示器错跳到「关注」且深色「我的」页大会员横幅仍为粉色（`v2.0.2`）
+- **现象**：在「我的」页点击右上角切换深浅色后，页面仍在「我的」，但底栏液态镜片跑到了中间「关注」位置；同时深色模式下「开通大会员」横幅依然是刺眼的浅粉色。
+- **根因**：
+  1. 主题重建瞬间 `TabHost.getCurrentItem()` 返回瞬态/不一致索引，导致指示器读错目标位置。
+  2. 早期 VIP 横幅检测依赖布局完成后的高度判断（`height == 0` 时被跳过），在视图刚挂载时未命中。
+- **解决方法**：（`v2.1.0`）
+  1. `getActiveTabIndex` 改为优先读取视觉真值（遍历 `@id/container` 子项检查 `tab_icon.isSelected`），并在 `c0` 回调中直接记录 `container.indexOfChild(itemView)`。
+  2. 通过反编译 `bili_layout_main_user_center_vip_entrance_view.xml` 获取精确 ID `@id/header_info_vip_entrance`（及内部 `@id/shadow`、`@id/container`、`@id/title`、`@id/sub_title`、`@id/button`），直接按 ID 精准重绘深色样式，不再依赖测量高度猜测。
+
+### 问题 10：精简顶部 Tab 后「直播 / 推荐 / 热门」整体偏左且与搜索栏有白色接缝（`v2.1.0`）
+- **现象**：安装精简顶栏模块仅保留 3 个 Tab 后，顶栏 Tab 相对屏幕明显偏左；且 `直播/推荐/热门` 所在行底色偏纯白，与上方搜索栏淡色背景产生明显分界线。
+- **根因**：反编译 `bili_app_fragment_primary_multi_page.xml` 发现，`HomePagerSlidingTabStrip`（`@id/tabs`）位于 `HomePageTabContainer` 内并设置了 `pstsTextCenter=true`（仅在自身宽度内居中），而同级右侧存在三横线频道菜单按钮占去 ~44–48dp，导致中点向左偏 ~22dp；同时外层 `TintFrameLayout`（`@id/tabs_layout`）被 MagicaSakura 刷回白色。
+- **解决方法**：（`v2.2.0`）
+  1. 在 `LiquidNavigationHook.kt` 中以 `OnLayoutChangeListener` 测量可见 Tab 包络宽度与右侧兄弟障碍边界，当 Tab 稀疏无需滚动时对 `HomePagerSlidingTabStrip` 整体施加刚体 `translationX` 居中（文字、下划线指示器、触摸区 100% 同步），多 Tab 溢出时自动归零保留原生滚动。
+  2. 扩展 `TAG_SUPPRESS_TINT` 支持 `TintFrameLayout` 与 `TintTextView`，将 `@id/tabs_layout` 统一涂覆 `scheme.surface` 并柔化 `@id/divider`。
+
+### 问题 11：MD3「我的」页与底栏无按压反馈、Liquid Glass 全局无按压反馈、B 站设置页变成逐行独立大胶囊（`v2.2.0`）
+- **现象**：
+  1. MD3 模式下点击「我的」页菜单项及底部导航栏无按压反馈；
+  2. Liquid Glass 模式下所有卡片、菜单及底栏均无按压反馈；
+  3. Liquid Glass 下进入 B 站「设置」页，每一行设置项都被切成 18dp 独立圆角大胶囊并带阴影，杂乱难看。
+- **根因**：
+  1. `styleTabItem` 为消除原生灰色方块清空了 `foreground = null`，且 `tabHost.setOnTouchListener` 在子 Tab 消费点击时收不到短按事件；`styleMineModuleCard` 只美化了外层卡片，未给 `@id/item_recycle` 子项加按压层。
+  2. `styleFeedCard` / `styleDynamicCard` / `styleVideoDetailRelatedCard` 在 Liquid Glass 分支全部将 `foreground = null`。
+  3. 反编译 `bili_app_layout_preference.xml` 发现 B 站设置行根节点同样使用 `tv.danmaku.bili.widget.ForegroundConstraintLayout`（内含 `android.R.id.title` / `android.R.id.widget_frame`），导致被首页视频卡片 Hook 误伤。
+- **解决方法**：（`v2.2.1`）
+  1. 在 `Md3SurfaceAndOverlayHook.kt` 新增双轨互斥 `createPressFeedbackDrawable`（MD3 走精准圆角 `RippleDrawable`，Liquid Glass 走纯正 iOS `StateListDrawable` Touch Highlight），统一覆盖首页/动态/详情推荐/搜索芯片/我的页子项（含 `OnHierarchyChangeListener` 监听动态挂载）/VIP 卡/搜索与评论胶囊。
+  2. 在 `LiquidNavigationHook.kt` 为每个底栏 Tab 挂载对应模式的胶囊 `foreground` 及非消费型弹性微缩 `OnTouchListener`（LG 点按即时同步焦点高光、微膨镜片并触发 `CLOCK_TICK`）。
+  3. 新增 `isPreferenceRow` 与 `stylePreferenceRow` / `refreshPreferenceGroupCorners`：按物理 Y 坐标邻接关系动态为设置页分组绘制首行上圆角、中间行直角、尾行下圆角 + 16dp Inset 边距 + 组内发丝分割线 + 零逐行阴影。
+
+### 问题 12：视频卡片三点/长按弹窗上方出现半透明或淡紫“神秘区域”（`v2.3.0`）
+- **现象**：点击首页视频卡片右下角三个点或长按卡片弹出「添加至稍后再看 / 我不想看」底部弹窗时，真正弹窗卡片上方多出一大片带 28dp 圆角的半透明玻璃框（LG）或不透明淡紫框（MD3）。
+- **根因**：`hookDialogsAndPopups()` 在 `Dialog.onStart` 时直接给 `android.R.id.content` 的 `getChildAt(0)` 涂上了弹窗背景色。而 `BottomSheetDialog` / B 站底部弹窗的最外层子视图是包含 `touch_outside` 透明点击关闭区的 `CoordinatorLayout` 或透明占位容器，给外层壳涂色导致上半部分透明占位区显形。
+- **解决方法**：（`v2.4.0`）延迟到 `content.post` 获取真实测量高度后，通过 `resolveDialogSurfaceTarget` + `peelTransparentShell` 优先锁定 `@id/design_bottom_sheet` 并逐层剥离透明 `CoordinatorLayout`/占位壳，仅对底部真实实体面板涂色与裁剪，且若面板高度占比过高且自身无背景则主动跳过；同时检测原生自带拖动手柄避免重复叠加。
+
+### 问题 13：热切换 MD3 ↔ LG 经常闪退、MD3 弹窗出现双重小横杠、搜索历史/搜索发现标签块紧绷发虚（`v2.4.0`）
+- **现象**：
+  1. 在模块设置中热切换 MD3 与 LG 后切回 B 站，频繁闪退；
+  2. MD3 模式下「添加至稍后再看」弹窗顶部出现上下两根小横杠；
+  3. 搜索历史 `tag_name` 文字紧贴边缘（LG 下发虚缩水），搜索发现双列词条缺少统一精致卡片感。
+- **根因**：
+  1. `v2.4.0` 将 `RuntimeShader` 直接绑定到 `View.background` 的 `Paint.shader` 绘制搜索胶囊（在部分 OEM ROM 的 HWUI/DisplayListCanvas 热重建时易触发 Skia 异常/原生崩溃），且热刷新 `refreshAllActiveBars()` / `refreshCurrentActivitySystemBars()` 直接遍历 `mutableListOf`（同步 `addView` 触发 `onAttachedToWindow` 改写同一列表可引发 `ConcurrentModificationException`），滚动收缩 `OnScrollChangedListener` 也缺少 `runCatching` 与 `isAlive` 保护。
+  2. B 站原生弹窗的顶栏横杠包在内部容器里，单层 `firstChild` 检测未命中导致又插入了第二根 `TAG_DRAG_HANDLE`。
+  3. 替换 `@id/tag_name` 原生带 `<padding>` 的 XML/9-patch 背景后丢失内边距；「搜索发现」双列词条（`bili_app_item_search_discover_tag_v2.xml` -> `@id/title_container`）此前未单独适配。
+- **解决方法**：（`v2.4.1`）
+  1. 搜索胶囊改为纯硬件加速 3 层光学 `LayerDrawable`（外轮廓 + 纵深渐变玻璃体 + 顶部高光光泽，零原生崩风险），所有热刷新列表改用 `.toList()` 快照遍历 + 逐项 `runCatching`，热切换时重置底栏缩放/位移状态。
+  2. 新增 `hasExistingDragHandle` 递归检测顶部 `48dp` 区域内任意嵌套细横条，彻底杜绝双横杠。
+  3. 为 `@id/tag_name` 显式设置 `14dp × 6dp` 舒适内边距、`34dp` 最小高度与清晰浅/深色对比；新增 `styleSearchDiscoverCard`（命中 `@id/title_container` 父容器）统一美化「搜索发现」双列词条。
+
+### 问题 14：关闭滚动收缩开关时 LG 从搜索/视频页返回仍闪退，且打开开关无收缩效果（`v2.4.1`）
+- **现象**：MD3 贴边模式下开关滚动收缩均稳定不崩；但 LG 模式下无论开关是否关闭，从搜索/视频页返回仍易闪退，且打开开关滑信息流时底栏没有收缩效果。
+- **根因**：
+  1. `applyPureLiquidGlassBottomBar` 无条件调用了 `attachFloatingScrollMinimizer`（而贴边 MD3 压根未调用），导致一个**永不注销的 `ViewTreeObserver.OnScrollChangedListener`** 始终挂在首页 `@id/content` 上，与 `LiquidGlassBackdropView` 共用同一 `ViewTreeObserver` 并在页面返回恢复可见瞬间冲突；
+  2. `findVisibleVerticalRv` 总是命中 `ViewPager` 里非当前可见页的第一个 `RecyclerView` 或错误层级，且靠 `firstChild.top` 在双列瀑布流中无法稳定累加位移，导致开关打开无效果。
+- **解决方法**：（`v2.4.2`）
+  1. 彻底移除 `attachFloatingScrollMinimizer` 的 `ViewTreeObserver` 监听，改为 Hook `androidx.recyclerview.widget.RecyclerView.dispatchOnScrolled(int, int)`（已在 `classes.dex` 验证未混淆），开关关闭时第一行直接返回零介入，开启时精准接收正在滚动列表的真实垂直 `dy` 实现丝滑下沉 + 标签淡出（绝不缩放 `TabHost` 保护 `RenderNode`）。
+  2. 合并统一 `bindUnifiedTabHostInsets`，补全全部 `view.post` 的 `isAttachedToWindow` + `runCatching` 守卫，搜索胶囊回归单层清透高光渐变 `GradientDrawable`。
+
+### 问题 15：评论弹窗灰框上圆下平/全屏断层/粉色发布，横屏播放抽屉全粉，弹幕抽屉蓝粉撞色（`v2.5.0`）
+- **现象**：
+  1. 评论输入弹窗（`CommentLightPublishDialog`）输入框灰底上圆下平、提示词与光标贴死左上角，全屏展开后灰底卡在顶部一小条、下方大面积纯白；「发布」按钮与光标仍是粉色。
+  2. 横屏播放设置抽屉（「定时关闭：不开启」「自动连播」开关「循环播放：不循环」）仍是 B 站默认粉色。
+  3. 横屏弹幕设置抽屉文字与「画面防挡」开关已变主题蓝，但「按类型屏蔽」已选中图标（重复/底部）及 3 条 `SeekBar`（不透明度/显示区域/字体大小）仍是粉色，形成蓝粉撞色。
+- **根因**：
+  1. `CommentLightPublishDialog` 与横屏播放设置抽屉（`PlayerSettingComposeKt`）均为 **Jetpack Compose** 页面，其颜色从硬编码的 `com.bilibili.compose.theme.a`（`Color` `ULong` 打包值）读取而非 `Resources.getColor`；同时 `ComposeView` 无 `View.background`，导致 `peelTransparentShell()` 穿透 `ComposeView` → `AndroidViewsHandler` → `ViewFactoryHolder`，把 28dp 顶部圆角底栏背景误涂到了内嵌 `LightPublishEdit` 上。
+  2. 弹幕设置抽屉的「按类型屏蔽」使用 `CheckBox` 的 `drawableTop`（硬编码粉色图标 `biliplayer_ic_danmaku_shield_*ed`），滑块由 `PlayerMinMaxLabelSeekBar`/`Box` 动态创建的 `AppCompatSeekBar`（`bplayer_seek_pink__scrubber_horizontal`）绘制且会在 `setEnabled(true)` 时 `clearColorFilter()`。
+- **解决方法**：（`v2.5.1`）
+  1. 在 `ThemeColorHook.hookComposeThemeColors()` 直接 Hook `com.bilibili.compose.theme.a` 的全部品牌色 Getter（`b()`=`Pi5`, `c()`=`Brand_pink`, `b0()`=`Pi4`, `m()`=`Brand_pink_thin`, `a0()`=`Pi1`, `Z()`=`Pi0`, `e()`=`Brand_blue`）与 `n(String)`，彻底统一所有 Compose 页面主题色并支持热切换。
+  2. 在 `hookDialogsAndPopups()` 与 `peelTransparentShell()` 增加 `isComposeHostOrInput()` / `containsComposeTree()` 守卫，彻底禁止向 Compose 宿主或 `EditText` 包装器涂背景。
+  3. 为弹幕「按类型屏蔽」`CheckBox` 施加 `compoundDrawableTintList`（`SRC_IN`），为 `PlayerMinMaxLabelSeekBar`/`Box` 内部 `SeekBar` 定向着色 `progress` 轨道与 `thumb` 并 Hook `setEnabled` 防止清色恢复粉色。
+
+---
+
+## 四、已放弃方案与架构红线（防踩坑备忘）
+
+1. **禁止 CPU 软件 `Bitmap` + `fastStackBlur` 捕获底栏背景**：无法兼容 Fresco `HARDWARE` Bitmap，会导致浅色白屏与高刷顿卡；坚持纯 GPU `RenderNode` 路线。
+2. **禁止在 `Application.onCreate` 中触碰 B 站任何内部业务/主题类**：宿主框架尚未完成初始化，必现启动闪退。
+3. **禁止对未覆写 `onAttachedToWindow()` 的 View 子类直接 Hook**：应统一经由 `android.view.View.onAttachedToWindow()` 分发。
+4. **禁止将包含 `MATCH_PARENT` 子节点的 `TabHost` 高度设为 `WRAP_CONTENT`**：在 `CoordinatorLayout` 下会触发全屏撑开遮挡内容。
+5. **禁止在 Xposed Hook 代码中引入 AndroidX 类**：Hook 侧一律使用纯 Android Framework API，避免宿主与模块类加载器冲突。
+6. **禁止强行对全屏视频/直播播放页（`StoryVideoActivity`、`LiveRoomActivity`、Player 等）施加 Edge-to-Edge 或背景捕获**：防止干扰播放画布与 `SurfaceView`。
+7. **禁止在未核验 `base.apk` 真实布局/ID/DEX 的情况下盲猜 Hook 目标**：新增页面适配前务必先从 `base.apk` 验证精确类名与资源 ID。
+8. **禁止将 `RuntimeShader` 直接挂在普通 `View.background` 的 `Paint.shader` 上**：`RuntimeShader` 仅通过 `RenderNode` + `RenderEffect.createRuntimeShaderEffect`（且全程 `runCatching` 保护）使用；普通控件玻璃边框用多层硬件加速 `LayerDrawable` 实现，确保热切换 100% 稳定。
+9. **热刷新追踪列表必须先快照（`.toList()`）再遍历**：防止 `addView` / `onAttachedToWindow` 同步回调修改同一集合触发 `ConcurrentModificationException`。
+10. **禁止 `hookDialogsAndPopups` / `peelTransparentShell` 穿透 `ComposeView` 或误涂 `EditText`**：Jetpack Compose 弹窗由 Canvas 自绘表面并通过 `com.bilibili.compose.theme.a` 取色，绝不能往其内部 `AndroidView` 包装器叠背景。
