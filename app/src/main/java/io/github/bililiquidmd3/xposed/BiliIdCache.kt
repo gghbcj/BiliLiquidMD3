@@ -93,6 +93,32 @@ object BiliIdCache {
     @Volatile var seekbarContainer: Int = 0; private set
     @Volatile var playerOptionsDanmakuSwitch: Int = 0; private set
 
+    // v2.5.2 verified Drawable IDs: Landscape & Portrait Danmaku toggle/send icons with baked pink accents
+    @Volatile var biliplayerIcDanmakuOn: Int = 0; private set
+    @Volatile var icDanmakuOpened: Int = 0; private set
+    @Volatile var icDanmakuOpenedWhiteShadow: Int = 0; private set
+    @Volatile var icDanmakuSendNormal: Int = 0; private set
+    @Volatile var icDanmakuSendPressed: Int = 0; private set
+    @Volatile var iconSendDanmaku: Int = 0; private set
+    @Volatile var icBiliUnitePlayerDanmakuSelect: Int = 0; private set
+
+    fun isDanmakuPinkDrawable(resId: Int): Boolean {
+        if (resId == 0) return false
+        return resId == biliplayerIcDanmakuOn ||
+            resId == icDanmakuOpened ||
+            resId == icDanmakuOpenedWhiteShadow ||
+            resId == icDanmakuSendNormal ||
+            resId == icDanmakuSendPressed ||
+            resId == iconSendDanmaku ||
+            resId == icBiliUnitePlayerDanmakuSelect
+    }
+
+    fun isAlwaysDarkDanmakuDrawable(resId: Int): Boolean {
+        return resId == biliplayerIcDanmakuOn ||
+            resId == icDanmakuOpenedWhiteShadow ||
+            resId == icBiliUnitePlayerDanmakuSelect
+    }
+
     fun ensureInitialized(res: Resources) {
         if (initialized) return
         synchronized(this) {
@@ -173,6 +199,14 @@ object BiliIdCache {
             danmakuSettingsGroup = res.getIdentifier("danmaku_settings_group", "id", pkg)
             seekbarContainer = res.getIdentifier("seekbar_container", "id", pkg)
             playerOptionsDanmakuSwitch = res.getIdentifier("player_options_danmaku_switch", "id", pkg)
+
+            biliplayerIcDanmakuOn = res.getIdentifier("biliplayer_ic_danmaku_on", "drawable", pkg)
+            icDanmakuOpened = res.getIdentifier("ic_danmaku_opened", "drawable", pkg)
+            icDanmakuOpenedWhiteShadow = res.getIdentifier("ic_danmaku_opened_white_shadow", "drawable", pkg)
+            icDanmakuSendNormal = res.getIdentifier("ic_danmaku_send_normal", "drawable", pkg)
+            icDanmakuSendPressed = res.getIdentifier("ic_danmaku_send_pressed", "drawable", pkg)
+            iconSendDanmaku = res.getIdentifier("icon_send_danmaku", "drawable", pkg)
+            icBiliUnitePlayerDanmakuSelect = res.getIdentifier("ic_bili_unite_player_danmaku_select", "drawable", pkg)
             initialized = true
         }
     }

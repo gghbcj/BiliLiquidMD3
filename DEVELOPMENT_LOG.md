@@ -2,8 +2,8 @@
 
 > **目标应用**：哔哩哔哩国际版 `com.bilibili.app.in`（`3.20.4`）  
 > **模块包名**：`io.github.bililiquidmd3`（LSPosed / Xposed 模块）  
-> **当前版本**：`v2.5.1-bili3.20.4`（`versionCode = 251`，`minSdk 29` / `targetSdk 35`）  
-> **当前产物**：`dist/BiliLiquidMD3-v2.5.1-bili3.20.4.apk`  
+> **当前版本**：`v2.5.2-bili3.20.4`（`versionCode = 252`，`minSdk 29` / `targetSdk 35`）  
+> **当前产物**：`dist/BiliLiquidMD3-v2.5.2-bili3.20.4.apk`  
 > **更新日期**：2026-12-12
 
 ---
@@ -84,6 +84,9 @@
   - **Jetpack Compose 全局主题色引擎接入（`ThemeColorHook.hookComposeThemeColors`）**：逆向定位 B 站 3.20.4 现代 Compose 页面统一色板 `com.bilibili.compose.theme.a`（被 `PublishHalfScreenComposeKt` 评论弹窗、`PlayerSettingComposeKt` 横屏播放设置抽屉及 `DanmakuSettingsComposeKt` 弹幕设置抽屉共同使用），Hook `b()`（`Pi5`）、`c()`（`Brand_pink`）、`b0()`（`Pi4`）、`m()`（`Brand_pink_thin`）、`a0()`（`Pi1`）、`Z()`（`Pi0`）、`e()`（`Brand_blue`）与 `n(String)`，支持热切换实时响应；一举消除评论弹窗「发布」按钮/光标粉色，以及横屏播放设置抽屉「不开启 / 自动连播 / 不循环」粉色残留。
   - **彻底修复评论输入弹窗灰框平切与全屏展开断层**：`Md3SurfaceAndOverlayHook.hookDialogsAndPopups()` 与 `peelTransparentShell()` 新增 Jetpack Compose 宿主守卫（`ComposeView` / `AndroidComposeView` / `AndroidViewsHandler` / `ViewFactoryHolder` / `LightPublishEdit` / `EditText`），阻止底栏弹窗涂色逻辑穿透 Compose 透明壳误涂内嵌 `LightPublishEdit` 包装器。
   - **横屏弹幕设置抽屉图标与滑块完整配色（消除蓝粉撞色）**：基于 `base.apk` 精确 ID（`@id/player_block_basic`、`@id/options_block_group`、`@id/danmaku_section_settings`、`@id/danmaku_settings_group`、`@id/seekbar_container`）及 `PlayerMinMaxLabelSeekBar`/`Box` 控件，为「按类型屏蔽」6 个 `CheckBox` 的 `drawableTop` 施加 `SRC_IN` 选中态主题着色（选中=主题主色，未选中=纯白），并为不透明度/显示区域/字体大小/速度 `SeekBar` 同步着色 `android.R.id.progress` 与 `thumb`（且 Hook `setEnabled` 防止宿主 `clearColorFilter()` 还原粉色）；同步补齐 `BiliTokenRegistry` 30+ 个遗漏的 `Pi5_u` / `pink` / `selector_bplayer_*` Token。
+- `v2.5.2`：
+  - **横屏 & 竖屏弹幕开关/发送图标精准像素级重着色（`ThemeColorHook.hookDanmakuDrawables`）**：Hook 底层唯一汇聚点 `android.content.res.ResourcesImpl.loadDrawable`（同时覆盖 `Resources.getDrawable*`、`TypedArray.getDrawable*`、`LevelListDrawable` 与 XML `android:src`），针对 `biliplayer_ic_danmaku_on`（横屏/全屏弹幕开关）、`ic_danmaku_opened_white_shadow`（竖屏 Story 弹幕开关）、`ic_danmaku_opened`（半屏/竖屏弹幕开关）、`ic_danmaku_send_normal`/`pressed`、`icon_send_danmaku` 与 `ic_bili_unite_player_danmaku_select` 执行**选择性粉色像素重着色**（仅替换 `#FB7299`/`#FF6699`/`#EB6F92` 勾选角标及抗锯齿过渡像素，完整保留白色小电视「弹」字与投影，并按 `(resId, accentColor)` 缓存结果零重复开销）。
+  - **竖屏全屏（Story）`+ 关注` 按钮主题色同步（`Md3SurfaceAndOverlayHook.hookStoryFollowWidget`）**：逆向确认 `story_controller_include_upper_info_section.xml` 中的 `StoryFollowWidget`（继承自 `StoryFollowView`）通过 `TypedArray` 直接读取 `app:notFollowedBackground="@color/Pi5_u"` 绕过了 `Resources.getColor`；Hook `StoryFollowView` 构造器、`setNotFollowedBackground`、`setNotFollowedTextColor` 及挂载回调，同步为主题暗色 `primary` / `onPrimary`。
 
 ---
 
@@ -91,10 +94,10 @@
 
 ### 1. 待真机验证（当前最高优先级）
 
-- [ ] **`v2.5.1` 实机验收**：
-  - 视频详情页点击评论框弹出多行输入弹窗时，「哎哟，不错哦，发条评论吧」提示词与光标拥有舒适内边距不再贴边，右下角「发布」按钮已同步当前主题主色（非粉色）。
-  - 全屏/横屏播放器点开右侧管理抽屉时，「定时关闭：不开启」「循环播放：不循环」及「自动连播」开关均已匹配当前主题暗色主色，且视频播放画面零干扰。
-  - 其余核心页面（首页、动态、搜索、设置、我的、底部滑切与滚动自动收缩）继续保持零闪退流畅运行。
+- [ ] **`v2.5.2` 实机验收**：
+  - 横屏全屏播放页、竖屏全屏 Story 播放页及半屏详情页的弹幕开关图标（小电视「弹」+ 勾选角标）保持白色轮廓、右下角勾选角标已同步为当前主题主色（不再是粉色）。
+  - 竖屏全屏 Story 播放页左下角 UP 主 `+ 关注` 胶囊按钮背景与文字已同步当前主题主色与高对比度前景（不再是粉色）。
+  - 评论弹窗与横屏播放/弹幕设置抽屉继续保持零闪退与完整主题配色。
 
 ### 2. 长期维护说明
 

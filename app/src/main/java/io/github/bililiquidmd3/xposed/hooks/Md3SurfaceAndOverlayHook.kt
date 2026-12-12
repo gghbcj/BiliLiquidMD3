@@ -29,6 +29,7 @@ import de.robv.android.xposed.XposedHelpers
 import io.github.bililiquidmd3.config.ModuleConfig
 import io.github.bililiquidmd3.design.Md3ColorScheme
 import io.github.bililiquidmd3.xposed.BiliIdCache
+import io.github.bililiquidmd3.xposed.HookDiagnostics
 import java.lang.ref.WeakReference
 
 /**
@@ -158,6 +159,7 @@ object Md3SurfaceAndOverlayHook {
         hookGlobalViewAttached()
         hookTintSuppression(classLoader)
         hookUserCenterMine(classLoader)
+        hookStoryFollowWidget(classLoader)
         hookDialogsAndPopups()
         hookPlayerDanmakuSeekBars(classLoader)
     }
@@ -326,6 +328,12 @@ object Md3SurfaceAndOverlayHook {
                         (BiliIdCache.expandSearch != 0 && view.id == BiliIdCache.expandSearch)
                     ) {
                         LiquidNavigationHook.onTopBarViewAttached(view)
+                        return
+                    }
+
+                    // 1a. Portrait Story fullscreen "+ 关注" button (`StoryFollowWidget` extends `StoryFollowView`)
+                    if (name.contains("StoryFollow")) {
+                        applyStoryFollowTheme(view)
                         return
                     }
 
@@ -769,6 +777,71 @@ object Md3SurfaceAndOverlayHook {
                 }
             )
             XposedBridge.log("$TAG Hooked HomeUserCenterFragment")
+        }
+    }
+
+    /**
+     * v2.5.2 Story Portrait "+ 关注" Button (`StoryFollowView` / `StoryFollowButton` / `StoryFollowWidget`):
+     * `story_controller_include_upper_info_section.xml` sets `app:notFollowedBackground="@color/Pi5_u"`
+     * which is read via `TypedArray.getColor()` in `StoryFollowView`'s constructor, bypassing `Resources.getColor`.
+     * Hooking its constructors & setters syncs the pill background and text color with the active dark theme accent.
+     */
+    private fun hookStoryFollowWidget(classLoader: ClassLoader) {
+        val storyFollowCls = XposedHelpers.findClassIfExists(
+            "com.bilibili.video.story.view.follow.StoryFollowView",
+            classLoader
+        ) ?: return
+
+        HookDiagnostics.guarded("StoryFollowView.ctor") {
+            XposedBridge.hookAllConstructors(
+                storyFollowCls,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val view = param.thisObject as? View ?: return
+                        applyStoryFollowTheme(view)
+                    }
+                }
+            )
+        }
+        HookDiagnostics.guarded("StoryFollowView.setNotFollowedBackground") {
+            XposedHelpers.findAndHookMethod(
+                storyFollowCls,
+                "setNotFollowedBackground",
+                Int::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (!ModuleConfig.current.enabled) return
+                        val view = param.thisObject as? View ?: return
+                        val darkScheme = ThemeColorHook.currentScheme(view.context, forceDark = true)
+                        param.args[0] = darkScheme.primary
+                    }
+                }
+            )
+        }
+        HookDiagnostics.guarded("StoryFollowView.setNotFollowedTextColor") {
+            XposedHelpers.findAndHookMethod(
+                storyFollowCls,
+                "setNotFollowedTextColor",
+                Int::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (!ModuleConfig.current.enabled) return
+                        val view = param.thisObject as? View ?: return
+                        val darkScheme = ThemeColorHook.currentScheme(view.context, forceDark = true)
+                        param.args[0] = darkScheme.onPrimary
+                    }
+                }
+            )
+        }
+    }
+
+    private fun applyStoryFollowTheme(view: View) {
+        if (!ModuleConfig.current.enabled) return
+        val darkScheme = ThemeColorHook.currentScheme(view.context, forceDark = true)
+        runCatching {
+            XposedHelpers.callMethod(view, "setNotFollowedBackground", darkScheme.primary)
+            XposedHelpers.callMethod(view, "setNotFollowedTextColor", darkScheme.onPrimary)
+            view.invalidate()
         }
     }
 

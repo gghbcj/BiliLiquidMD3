@@ -6,9 +6,15 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.content.res.Resources
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
+import java.util.concurrent.ConcurrentHashMap
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
@@ -52,6 +58,8 @@ object ThemeColorHook {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val reentrantGuard = ThreadLocal.withInitial { false }
+    private val drawableRecolorGuard = ThreadLocal.withInitial { false }
+    private val recoloredDrawableBitmaps = ConcurrentHashMap<Long, Bitmap>()
 
     /**
      * Fast zero-reflection read of current Bilibili night-mode state.
@@ -105,6 +113,7 @@ object ThemeColorHook {
         darkColorTable = null
         lightCslTable = null
         darkCslTable = null
+        recoloredDrawableBitmaps.clear()
     }
 
     /**
@@ -164,6 +173,7 @@ object ThemeColorHook {
         hookApplicationLifecycle()
         hookInAppNightModeSwitch(classLoader)
         hookResourcesColors()
+        hookDanmakuDrawables()
         hookMagicaSakura(classLoader)
         hookGarb(classLoader)
         hookComposeThemeColors(classLoader)
@@ -326,6 +336,114 @@ object ThemeColorHook {
                 Resources.Theme::class.java,
                 cslHook
             )
+        }
+    }
+
+    /**
+     * v2.5.2 Selective Pink-Pixel Drawable Recolorer for Landscape & Portrait Danmaku Icons:
+     * Hooks `android.content.res.ResourcesImpl.loadDrawable` (the single choke point for both
+     * `Resources.getDrawable*`, `TypedArray.getDrawable*`, `LevelListDrawable` items, and XML `android:src`)
+     * to replace ONLY the baked Bilibili pink checkmark/accent pixels (`#FB7299` / `#FF6699` / `#EB6F92`)
+     * with the active theme's primary color while keeping white TV outlines & drop shadows untouched.
+     */
+    private fun hookDanmakuDrawables() {
+        val resourcesImplCls = runCatching { Class.forName("android.content.res.ResourcesImpl") }.getOrNull() ?: return
+        HookDiagnostics.guarded("ResourcesImpl.loadDrawable") {
+            XposedBridge.hookAllMethods(
+                resourcesImplCls,
+                "loadDrawable",
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (!ModuleConfig.current.enabled) return
+                        if (drawableRecolorGuard.get() == true) return
+                        val args = param.args ?: return
+                        // Signature: loadDrawable(Resources wrapper, TypedValue value, int id, int density, Resources.Theme theme)
+                        val res = args.getOrNull(0) as? Resources ?: return
+                        val resId = args.getOrNull(2) as? Int ?: return
+                        if (!BiliIdCache.isDanmakuPinkDrawable(resId)) return
+                        val original = param.result as? Drawable ?: return
+
+                        drawableRecolorGuard.set(true)
+                        try {
+                            val accentColor = if (BiliIdCache.isAlwaysDarkDanmakuDrawable(resId)) {
+                                currentScheme(appContext, forceDark = true).primary
+                            } else {
+                                currentScheme(appContext).primary
+                            }
+                            val cacheKey = (resId.toLong() shl 32) or (accentColor.toLong() and 0xFFFFFFFFL)
+                            val cachedBmp = recoloredDrawableBitmaps[cacheKey]
+                            val finalBmp = if (cachedBmp != null && !cachedBmp.isRecycled) {
+                                cachedBmp
+                            } else {
+                                val mutable = drawableToMutableBitmap(original, res) ?: return
+                                recolorPinkPixels(mutable, accentColor)
+                                recoloredDrawableBitmaps[cacheKey] = mutable
+                                mutable
+                            }
+                            param.result = BitmapDrawable(res, finalBmp)
+                        } finally {
+                            drawableRecolorGuard.set(false)
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    private fun drawableToMutableBitmap(drawable: Drawable, res: Resources): Bitmap? {
+        if (drawable is BitmapDrawable) {
+            val src = drawable.bitmap ?: return null
+            if (src.isRecycled) return null
+            val copy = src.copy(Bitmap.Config.ARGB_8888, true) ?: return null
+            copy.density = src.density
+            return copy
+        }
+        val w = drawable.intrinsicWidth.takeIf { it > 0 } ?: 72
+        val h = drawable.intrinsicHeight.takeIf { it > 0 } ?: 72
+        if (w > 256 || h > 256) return null
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bmp.density = res.displayMetrics.densityDpi
+        val canvas = Canvas(bmp)
+        val prevBounds = Rect(drawable.bounds)
+        drawable.setBounds(0, 0, w, h)
+        drawable.draw(canvas)
+        drawable.bounds = prevBounds
+        return bmp
+    }
+
+    private fun recolorPinkPixels(bmp: Bitmap, accentColor: Int) {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return
+        val pixels = IntArray(w * h)
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        val tr = Color.red(accentColor)
+        val tg = Color.green(accentColor)
+        val tb = Color.blue(accentColor)
+        var changed = false
+        for (i in pixels.indices) {
+            val px = pixels[i]
+            val a = (px ushr 24) and 0xFF
+            if (a == 0) continue
+            val r = (px ushr 16) and 0xFF
+            val g = (px ushr 8) and 0xFF
+            val b = px and 0xFF
+            if (r > g + 12 && b >= g - 8 && r >= b - 4) {
+                val scale = (r / 252f).coerceIn(0f, 1f)
+                val denom = (137f * scale).coerceAtLeast(16f)
+                val t = ((r - g) / denom).coerceIn(0f, 1f)
+                if (t > 0.06f) {
+                    val base = r.toFloat()
+                    val nr = (base * (1f - t) + tr * scale * t).toInt().coerceIn(0, 255)
+                    val ng = (base * (1f - t) + tg * scale * t).toInt().coerceIn(0, 255)
+                    val nb = (base * (1f - t) + tb * scale * t).toInt().coerceIn(0, 255)
+                    pixels[i] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            bmp.setPixels(pixels, 0, w, 0, 0, w, h)
         }
     }
 

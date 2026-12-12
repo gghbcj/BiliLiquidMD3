@@ -1,4 +1,4 @@
-# BiliLiquid MD3 (`v2.5.1-bili3.20.4`)
+# BiliLiquid MD3 (`v2.5.2-bili3.20.4`)
 
 针对 **哔哩哔哩国际版 (`com.bilibili.app.in` 3.20.4)** 定制的 LSPosed / Xposed 界面重构模块，内置 **二选一互斥设计语言切换**：
 
@@ -18,7 +18,7 @@
 
 ## 安装与使用
 
-1. 安装 `dist/BiliLiquidMD3-v2.5.1-bili3.20.4.apk`。
+1. 安装 `dist/BiliLiquidMD3-v2.5.2-bili3.20.4.apk`。
 2. 在 **LSPosed Manager** 中启用 **BiliLiquid MD3**，勾选作用域 `com.bilibili.app.in`。
 3. 打开 **BiliLiquid MD3** 选择 **Material Design 3** 或 **Liquid Glass**（二选一），调节专属选项并查看实时预览。
 4. 切回或重启 **哔哩哔哩** 生效（支持部分配置热重载，切换核心模式建议重启 B 站）。
