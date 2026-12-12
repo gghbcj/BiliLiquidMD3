@@ -877,34 +877,44 @@ object Md3SurfaceAndOverlayHook {
 
     /**
      * Exact targeting of verified @id/header_info_vip_entrance (bili_layout_main_user_center_vip_entrance_view.xml):
-     * - Replaces blinding bright-pink background in Dark Mode with cohesive dark surfaceContainerHigh + border.
-     * - Hides @id/shadow pink glow in Dark Mode and harmonizes title/subtitle contrast.
+     * - Harmonizes BOTH Light and Dark mode VIP banners to the active theme palette (eliminates
+     *   hardcoded bright-pink background, pink shadow glow, pink CTA text, and pink VIP badge in
+     *   non-pink themes such as Glacier Blue / Ocean Blue / Emerald Green).
      */
     private fun styleVipEntranceCard(vipRoot: ViewGroup) {
         val ctx = vipRoot.context
         val isDark = ThemeColorHook.isBilibiliNightMode(ctx)
+        val settings = ModuleConfig.current
         val scheme = ThemeColorHook.currentScheme(ctx, forceDark = isDark)
         val density = ctx.resources.displayMetrics.density
         val radiusPx = 18f * density
 
+        val lightBgColor = if (settings.isMd3) {
+            scheme.primaryContainer
+        } else {
+            // Subtle iOS 26 tinted card: crisp white surface with a clean 9% primary wash
+            blendRgb(scheme.surfaceContainerLow, scheme.primary, 0.09f)
+        }
         val cardBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radiusPx
-            setColor(if (isDark) scheme.surfaceContainerHigh else scheme.primaryContainer)
-            if (isDark) {
-                setStroke(
-                    (1f * density).toInt().coerceAtLeast(1),
-                    Md3ColorScheme.withAlpha(scheme.outlineVariant, 0.55f)
-                )
+            setColor(if (isDark) scheme.surfaceContainerHigh else lightBgColor)
+            val strokeColor = if (isDark) {
+                Md3ColorScheme.withAlpha(scheme.outlineVariant, 0.55f)
+            } else if (settings.isMd3) {
+                Md3ColorScheme.withAlpha(scheme.outlineVariant, 0.35f)
+            } else {
+                Md3ColorScheme.withAlpha(scheme.primary, 0.18f)
             }
+            setStroke((1f * density).toInt().coerceAtLeast(1), strokeColor)
         }
 
-        // Replace internal shadow/background View (0x7f093c2f) and inner container (0x7f090cf3)
+        // Always hide Bilibili's baked pink glow @id/shadow in both Light and Dark modes
         if (BiliIdCache.vipShadow != 0) {
-            vipRoot.findViewById<View>(BiliIdCache.vipShadow)?.visibility = if (isDark) View.GONE else View.VISIBLE
+            vipRoot.findViewById<View>(BiliIdCache.vipShadow)?.visibility = View.GONE
         }
         val innerContainer = if (BiliIdCache.container != 0) vipRoot.findViewById<View>(BiliIdCache.container) else null
-        val pressFeedback = createPressFeedbackDrawable(scheme, ModuleConfig.current.isMd3, radiusPx)
+        val pressFeedback = createPressFeedbackDrawable(scheme, settings.isMd3, radiusPx)
         if (innerContainer != null) {
             innerContainer.background = cardBg
             innerContainer.foreground = pressFeedback
@@ -917,24 +927,95 @@ object Md3SurfaceAndOverlayHook {
             vipRoot.clipToOutline = true
         }
 
-        // Harmonize dark-mode text colors inside the VIP banner so contrast stays WCAG AA+
-        if (isDark) {
-            fun tintTexts(vg: ViewGroup) {
-                for (i in 0 until vg.childCount) {
-                    val c = vg.getChildAt(i)
-                    if (c is android.widget.TextView) {
-                        val txt = c.text?.toString() ?: ""
-                        c.setTextColor(
-                            if (txt.contains("立即") || txt.contains("大会员")) scheme.primary else scheme.onSurfaceVariant
-                        )
-                    } else if (c is ViewGroup) {
-                        tintTexts(c)
+        // Harmonize text & badge/arrow colors in BOTH Light and Dark modes
+        fun tintChildren(vg: ViewGroup) {
+            for (i in 0 until vg.childCount) {
+                val c = vg.getChildAt(i)
+                if (c is android.widget.TextView) {
+                    val txt = c.text?.toString() ?: ""
+                    c.setTextColor(
+                        if (txt.contains("立即") || txt.contains("大会员") || txt.contains("续费")) {
+                            scheme.primary
+                        } else {
+                            scheme.onSurfaceVariant
+                        }
+                    )
+                } else if (c is android.widget.ImageView && c.id != BiliIdCache.vipShadow) {
+                    val dr = c.drawable
+                    if (dr != null) {
+                        val minDim = minOf(c.width, c.height)
+                        if (minDim in 1 until (20f * density).toInt()) {
+                            // Small chevron / arrow icon
+                            c.setColorFilter(scheme.primary, android.graphics.PorterDuff.Mode.SRC_IN)
+                        } else {
+                            // Selective pink-pixel recoloring for the circular "大" VIP badge so the
+                            // white character stays crisp while the pink circle adopts `scheme.primary`
+                            val recolored = recolorPinkBadgeDrawable(ctx.resources, dr, scheme.primary)
+                            if (recolored != null) {
+                                c.clearColorFilter()
+                                c.setImageDrawable(recolored)
+                            }
+                        }
                     }
+                } else if (c is ViewGroup) {
+                    tintChildren(c)
                 }
             }
-            tintTexts(vipRoot)
         }
+        tintChildren(vipRoot)
     }
+
+    private fun blendRgb(base: Int, overlay: Int, ratio: Float): Int {
+        val inv = 1f - ratio
+        val r = (Color.red(base) * inv + Color.red(overlay) * ratio).toInt().coerceIn(0, 255)
+        val g = (Color.green(base) * inv + Color.green(overlay) * ratio).toInt().coerceIn(0, 255)
+        val b = (Color.blue(base) * inv + Color.blue(overlay) * ratio).toInt().coerceIn(0, 255)
+        return Color.rgb(r, g, b)
+    }
+
+    private fun recolorPinkBadgeDrawable(
+        res: android.content.res.Resources,
+        source: android.graphics.drawable.Drawable,
+        targetColor: Int
+    ): android.graphics.drawable.BitmapDrawable? = runCatching {
+        val w = source.intrinsicWidth.takeIf { it > 0 } ?: 72
+        val h = source.intrinsicHeight.takeIf { it > 0 } ?: 72
+        if (w > 256 || h > 256) return null
+        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        source.setBounds(0, 0, w, h)
+        source.draw(canvas)
+
+        val pixels = IntArray(w * h)
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        val tr = Color.red(targetColor)
+        val tg = Color.green(targetColor)
+        val tb = Color.blue(targetColor)
+        var changed = false
+        for (idx in pixels.indices) {
+            val px = pixels[idx]
+            val a = px ushr 24
+            if (a < 16) continue
+            val r = (px shr 16) and 0xFF
+            val g = (px shr 8) and 0xFF
+            val b = px and 0xFF
+            val pinkness = r - g
+            if (r > 155 && pinkness > 32 && b > 80) {
+                val blend = ((pinkness - 20f) / 90f).coerceIn(0.35f, 1f)
+                val nr = (r + (tr - r) * blend).toInt().coerceIn(0, 255)
+                val ng = (g + (tg - g) * blend).toInt().coerceIn(0, 255)
+                val nb = (b + (tb - b) * blend).toInt().coerceIn(0, 255)
+                pixels[idx] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
+                changed = true
+            }
+        }
+        if (!changed) {
+            bmp.recycle()
+            return null
+        }
+        bmp.setPixels(pixels, 0, w, 0, 0, w, h)
+        android.graphics.drawable.BitmapDrawable(res, bmp)
+    }.getOrNull()
 
     /**
      * Exact Mine ("我的") module card & icon harmonizer targeting verified bili_layout_main_user_center.xml

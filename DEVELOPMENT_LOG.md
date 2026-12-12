@@ -2,8 +2,8 @@
 
 > **目标应用**：哔哩哔哩国际版 `com.bilibili.app.in`（`3.20.4`）  
 > **模块包名**：`io.github.bililiquidmd3`（LSPosed / Xposed 模块）  
-> **当前版本**：`v2.8.1-bili3.20.4`（`versionCode = 281`，`minSdk 29` / `targetSdk 35`）  
-> **当前产物**：`dist/BiliLiquidMD3-v2.8.1-bili3.20.4.apk`  
+> **当前版本**：`v2.9.0-bili3.20.4`（`versionCode = 290`，`minSdk 29` / `targetSdk 35`）  
+> **当前产物**：`dist/BiliLiquidMD3-v2.9.0-bili3.20.4.apk`  
 > **更新日期**：2026-12-12
 
 ---
@@ -126,6 +126,10 @@
   - **同帧 `OnPreDraw` 直接同步录制 `RenderNode`（真正 0 帧延迟）**：将 `recordHardwareBackdrop()` 前置到 `preDrawListener` 内部同步执行（在 `RecyclerView`/`AppBarLayout` 完成本帧布局偏移之后、本帧 `draw()` 提交 RenderThread 之前），彻底消除过去只在 `preDraw` 里调 `invalidate()` 导致永远滞后 1–2 帧（且在 LTPO 屏慢滑降频时被放大成肉眼明显顿卡/拖影）的根源。
   - **补齐 `computeFastMotionHash` 的 `rvLoc[0/1]` 与 `myLoc[0/1]` 窗口坐标盲区**：修复 `CoordinatorLayout` / `AppBarLayout` 折叠展开时仅通过 `offsetTopAndBottom` 移动列表（`scrollY` / `child.top` 不变、`dispatchOnScrolled` `dy == 0`）导致哈希死锁、被迫死等 `450ms` 兜底刷新的致命 Bug，同时移除误吞 `needsRecord` 的 `selfInvalidated` 分支。
   - **精准锁定最大可见重叠滚动容器**：`resolveActiveFeedRecycler` 改为按与底栏水平重叠宽度最大且 `alpha > 0.05` 选择（防止 `ViewPager` 离屏预加载列表抢占），并同时兼容 `NestedScrollView` / `ScrollView`。
+- `v2.9.0`（体验统一与开源正式版）：
+  - **设置页预览舞台同步 120Hz 物理引擎（`LiquidPreviewStage`）**：将实时预览舞台升级接入与宿主完全一致的 `BottomBarSpringController`、`VelocityTracker` 与 ColorOS 17 360° 二维可拖动回弹 + 轻触感震动，支持在设置页直接把玩 MD3（贴底/悬浮）与 Liquid Glass 同款手感。
+  - **「我的」页浅色/深色大会员横幅全主题色统一**：隐藏浅色模式残留的粉色 `@id/shadow` 发光层，按当前主题色板重绘浅色卡片底色与文字，并对左侧粉色「大」徽章圆图标实施选择性粉色像素重着色（保留纯白「大」字，圆底同步为主题主色）。
+  - **正式 Release 签名与开源门面升级**：本机配置 RSA-4096 PKCS12 独立正式签名密钥（`release.jks` + `keystore.properties`，严格 `.gitignore` 隔离）并全面升级 `README.md` 文档门面。
 
 ---
 
