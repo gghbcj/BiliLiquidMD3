@@ -17,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.bililiquidmd3.config.ModuleSettings
 import io.github.bililiquidmd3.design.LiquidGlassBackdropView
+import io.github.bililiquidmd3.design.LiquidGlassLensView
 import io.github.bililiquidmd3.design.Md3ColorScheme
 
 /**
@@ -35,6 +36,7 @@ class LiquidPreviewStage(context: Context) : FrameLayout(context) {
     private val backdropCanvasView = BackdropPatternView(context)
     private val navHost = FrameLayout(context)
     private val glassBackdrop = LiquidGlassBackdropView(context)
+    private val glassLens = LiquidGlassLensView(context)
     private val md3ActivePill = View(context)
     private val tabLabels = listOf("首页", "动态", "投稿", "我的")
     private val tabViews = mutableListOf<TextView>()
@@ -45,11 +47,15 @@ class LiquidPreviewStage(context: Context) : FrameLayout(context) {
 
     init {
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(204f))
+        clipChildren = false
+        clipToPadding = false
         addView(
             backdropCanvasView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         )
 
+        navHost.clipChildren = false
+        navHost.clipToPadding = false
         glassBackdrop.cornerRadiusPx = 31f * density
         navHost.addView(
             glassBackdrop,
@@ -63,6 +69,7 @@ class LiquidPreviewStage(context: Context) : FrameLayout(context) {
 
         tabRow.orientation = LinearLayout.HORIZONTAL
         tabRow.gravity = Gravity.CENTER_VERTICAL
+        tabRow.clipChildren = false
         tabRow.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         tabRow.setPadding(dp(8f), 0, dp(8f), 0)
 
@@ -76,7 +83,9 @@ class LiquidPreviewStage(context: Context) : FrameLayout(context) {
                     selectedIndex = idx
                     refreshTabsAndIndicator()
                     if (currentSettings.isLiquidGlass) {
-                        glassBackdrop.setActiveFocalPoint(left + width * 0.5f, height * 0.5f, 0.9f)
+                        val cx = tabRow.paddingLeft + left + width * 0.5f
+                        glassBackdrop.setActiveFocalPoint(cx, height * 0.5f, 0.9f)
+                        glassLens.triggerRipple(cx, navHost.height * 0.5f)
                     }
                 }
             }
@@ -85,13 +94,34 @@ class LiquidPreviewStage(context: Context) : FrameLayout(context) {
         }
         navHost.addView(tabRow)
 
+        glassLens.layoutParams = LayoutParams(dp(106f), dp(80f)).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
+        glassLens.elevation = 12f * density
+        navHost.addView(glassLens)
+        glassLens.bindHostLayers(glassBackdrop, tabRow)
+        glassBackdrop.attachLensOverlay(glassLens)
+
         navHost.setOnTouchListener { _, ev ->
             if (currentSettings.isLiquidGlass) {
                 glassBackdrop.onHostTouchEvent(ev)
-                if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
-                    backdropCanvasView.offsetY = (ev.x - width * 0.5f) * 0.14f
-                    backdropCanvasView.invalidate()
-                    glassBackdrop.markDirty()
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        glassLens.setDragActive(true, animate = true)
+                        glassLens.triggerRipple(ev.x, navHost.height * 0.5f)
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        backdropCanvasView.offsetY = (ev.x - navHost.width * 0.5f) * 0.14f
+                        backdropCanvasView.invalidate()
+                        val pad = 34f * density
+                        val cx = ev.x.coerceIn(pad, (navHost.width - pad).coerceAtLeast(pad))
+                        glassLens.setLensCenter(cx, navHost.height * 0.5f)
+                        glassBackdrop.markDirty()
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        glassLens.setDragActive(false, animate = true)
+                        refreshTabsAndIndicator()
+                    }
                 }
             }
             false
@@ -113,6 +143,8 @@ class LiquidPreviewStage(context: Context) : FrameLayout(context) {
 
         if (settings.isMd3) {
             glassBackdrop.visibility = View.GONE
+            glassLens.visibility = View.GONE
+            md3ActivePill.visibility = View.VISIBLE
             val isFloating = settings.md3BottomBarStyle == io.github.bililiquidmd3.config.Md3BottomBarStyle.FLOATING
             if (isFloating) {
                 // Material 3 Expressive Floating Navigation Capsule (100% opaque, zero glass blur)
@@ -146,27 +178,23 @@ class LiquidPreviewStage(context: Context) : FrameLayout(context) {
                 setColor(scheme.secondaryContainer)
             }
         } else {
-            // Pure Apple Liquid Glass floating capsule
+            // Pure Apple Liquid Glass floating capsule + iOS 26 / Coolapk water-drop lens
             glassBackdrop.visibility = View.VISIBLE
+            glassLens.visibility = View.VISIBLE
+            md3ActivePill.visibility = View.INVISIBLE
             navHost.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(62f)).apply {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 setMargins(dp(18f), 0, dp(18f), dp(14f))
             }
             navHost.setBackgroundColor(Color.TRANSPARENT)
-            navHost.elevation = 8f * density
+            navHost.elevation = 0f
+            glassBackdrop.elevation = 8f * density
+            tabRow.elevation = 9f * density
+            glassLens.elevation = 12f * density
 
-            glassBackdrop.dimStrength = if (scheme.isDark) 0.28f else 0.22f
+            glassBackdrop.dimStrength = if (scheme.isDark) 0.14f else 0.16f
             glassBackdrop.updateStyle(scheme, settings)
-
-            md3ActivePill.background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 24f * density
-                setColor(scheme.glassIndicatorFill)
-                setStroke(
-                    (1f * density).toInt().coerceAtLeast(1),
-                    Md3ColorScheme.withAlpha(Color.WHITE, if (scheme.isDark) 0.28f else 0.72f)
-                )
-            }
+            glassLens.updateStyle(scheme, settings)
         }
 
         post { refreshTabsAndIndicator() }
@@ -189,6 +217,13 @@ class LiquidPreviewStage(context: Context) : FrameLayout(context) {
         if (target.width <= 0) return
 
         val isMd3Floating = isMd3 && currentSettings.md3BottomBarStyle == io.github.bililiquidmd3.config.Md3BottomBarStyle.FLOATING
+        if (!isMd3) {
+            val restW = (target.width - dp(6f)).coerceAtLeast(dp(54f)).toFloat()
+            glassLens.setRestDimensions(restW, dp(48f).toFloat(), navHost.height.toFloat())
+            val centerX = tabRow.paddingLeft + target.left + target.width * 0.5f
+            glassLens.setLensCenter(centerX, navHost.height * 0.5f)
+            return
+        }
         val pillW = if (isMd3 && !isMd3Floating) dp(60f).coerceAtMost(target.width - dp(8f)) else (target.width - dp(8f)).coerceAtLeast(dp(52f))
         val pillH = if (isMd3 && !isMd3Floating) dp(32f) else dp(46f)
         val lp = md3ActivePill.layoutParams as LayoutParams

@@ -2,8 +2,8 @@
 
 > **目标应用**：哔哩哔哩国际版 `com.bilibili.app.in`（`3.20.4`）  
 > **模块包名**：`io.github.bililiquidmd3`（LSPosed / Xposed 模块）  
-> **当前版本**：`v2.5.2-bili3.20.4`（`versionCode = 252`，`minSdk 29` / `targetSdk 35`）  
-> **当前产物**：`dist/BiliLiquidMD3-v2.5.2-bili3.20.4.apk`  
+> **当前版本**：`v2.6.2-bili3.20.4`（`versionCode = 262`，`minSdk 29` / `targetSdk 35`）  
+> **当前产物**：`dist/BiliLiquidMD3-v2.6.2-bili3.20.4.apk`  
 > **更新日期**：2026-12-12
 
 ---
@@ -29,8 +29,9 @@
   - `app/src/main/java/io/github/bililiquidmd3/config/ModuleConfig.kt`：定义 `UiStyleMode`、`Md3ColorSource`、`LiquidAccentMode`、`LiquidGlassPreset`、`ModuleSettings`，支持 `XSharedPreferences` 及 `reloadIfChanged()` 切回自动热重载。
 - **视觉与 GPU 渲染引擎**
   - `app/src/main/java/io/github/bililiquidmd3/design/Md3ColorPalette.kt`：互斥 MD3 语义色板与 iOS 26 中性高对比色板，支持纯黑 AMOLED 深色覆盖。
-  - `app/src/main/java/io/github/bililiquidmd3/design/LiquidGlassShader.kt`：Android 13+ AGSL `RuntimeShader`，实现 `sdRoundedBox` 解析法线、26% 凸面斜角折射肩、RGB 色散（`1.00 / 0.89 / 0.78`）、彩度增强、高光加权压暗（`out = c + d*c*(tint - c)`，浅色零白雾）、顶部镜面高光环与指尖辉光。
-  - `app/src/main/java/io/github/bililiquidmd3/design/LiquidGlassBackdropView.kt`：纯 GPU 双 `RenderNode` 120Hz 引擎（0.5× `blurNode` + 1:1 `glassNode`），自动定位并缓存当前可见垂直 `RecyclerView`（过滤水平 `ViewPager` 离屏页），仅重绘与底栏重叠的 2–4 张卡片，复用预分配 `IntArray(2)`，并在 `onWindowVisibilityChanged` 时自动休眠。
+  - `app/src/main/java/io/github/bililiquidmd3/design/LiquidGlassShader.kt`：Android 13+ 双套 AGSL `RuntimeShader`——外底栏 `AGSL_SOURCE`（清透柔光磨砂 + 陀螺仪流转高光 `uTiltOffset` + 背后内容彩色焦散）与水滴透镜 `LENS_AGSL_SOURCE`（凸透镜放大 + 陡峭斜角折射 + 强 RGB 棱镜色散 `1.16/1.00/0.82` + 径向折射涟漪波 + 双层镜面高光环）。
+  - `app/src/main/java/io/github/bililiquidmd3/design/LiquidGlassBackdropView.kt`：纯 GPU 双 `RenderNode` 120Hz 引擎（含上下各 `10dp` 溢出缓冲的 0.5× `blurNode` + 1:1 `glassNode`），接入低功耗前台重力/陀螺仪倾角追踪（后台自动休眠），并向 `LiquidGlassLensView` 复用已模糊帧缓冲避免二次采集信息流。
+  - `app/src/main/java/io/github/bililiquidmd3/design/LiquidGlassLensView.kt`：iOS 26 / 酷安同款「破框悬浮水滴透镜」顶层覆层，叠加在 `@id/container` 之上，通过零刷新 GPU `saveLayer(PorterDuffColorFilter.SRC_IN)` 同时捕获背景与主题色高亮版 Tab 图标文字，实现按压/拖拽上下破框 `+6dp`、水滴内外实时分色与棱镜放大折射（120Hz 零 `requestLayout`）。
 - **Xposed 宿主逆向与 Hook 层**（全部使用纯 Android Framework API，避免 AndroidX 类加载冲突）
   - `app/src/main/java/io/github/bililiquidmd3/xposed/MainHook.kt`：模块入口，处理自身激活状态自检（`ModuleStatus`），作用域限定 `com.bilibili.app.in` 主进程。
   - `app/src/main/java/io/github/bililiquidmd3/xposed/BiliIdCache.kt`：一次性解析并缓存 `com.bilibili.app.in` 关键 View ID（`content`, `tab_background`, `bottom_tab_divider`, `container`, `tab_text`, `tab_icon`, `icon_layout`, `normal_ll`, `main_top_bg`, `main_top_layout`, `expand_search`, `app_bar`, `toolbar_tabs`, `header_info_vip_entrance`, `shadow`, `search_input_layout`, `fake_input_layout`, `real_input_layout`, `input_layout`）。
@@ -87,6 +88,17 @@
 - `v2.5.2`：
   - **横屏 & 竖屏弹幕开关/发送图标精准像素级重着色（`ThemeColorHook.hookDanmakuDrawables`）**：Hook 底层唯一汇聚点 `android.content.res.ResourcesImpl.loadDrawable`（同时覆盖 `Resources.getDrawable*`、`TypedArray.getDrawable*`、`LevelListDrawable` 与 XML `android:src`），针对 `biliplayer_ic_danmaku_on`（横屏/全屏弹幕开关）、`ic_danmaku_opened_white_shadow`（竖屏 Story 弹幕开关）、`ic_danmaku_opened`（半屏/竖屏弹幕开关）、`ic_danmaku_send_normal`/`pressed`、`icon_send_danmaku` 与 `ic_bili_unite_player_danmaku_select` 执行**选择性粉色像素重着色**（仅替换 `#FB7299`/`#FF6699`/`#EB6F92` 勾选角标及抗锯齿过渡像素，完整保留白色小电视「弹」字与投影，并按 `(resId, accentColor)` 缓存结果零重复开销）。
   - **竖屏全屏（Story）`+ 关注` 按钮主题色同步（`Md3SurfaceAndOverlayHook.hookStoryFollowWidget`）**：逆向确认 `story_controller_include_upper_info_section.xml` 中的 `StoryFollowWidget`（继承自 `StoryFollowView`）通过 `TypedArray` 直接读取 `app:notFollowedBackground="@color/Pi5_u"` 绕过了 `Resources.getColor`；Hook `StoryFollowView` 构造器、`setNotFollowedBackground`、`setNotFollowedTextColor` 及挂载回调，同步为主题暗色 `primary` / `onPrimary`。
+- `v2.6.0`（iOS 26 / 酷安同款「破框水滴透镜」液态玻璃大升级）：
+  - **顶层破框水滴凸透镜（`LiquidGlassLensView` + `LENS_AGSL_SOURCE`）**：重构 Liquid Glass 底栏层级为「清透柔光磨砂底栏（`backdrop` 承载 32dp 圆角裁切与投影）→ 未选中态 Tab 图标层（`@id/container`）→ 顶层破框水滴透镜（`LiquidGlassLensView`，`clipChildren = false`）」。按下/横滑瞬间水滴弹簧膨胀至 `76dp`（上下各破出 `64dp` 底栏 `6dp`），通过零刷新 GPU `saveLayer(SRC_IN)` 捕获底栏背景（含 `10dp` 上下真实信息流溢出缓冲）+ 主题色版 Tab 图标文字，实现中心 `1.09×` 凸面放大、陡峭边缘折射、强 RGB 棱镜色散（`1.16 / 1.00 / 0.82`）与**水滴外未选中色 / 水滴内实时主题色+放大扭曲**的分色折射效果（120Hz 零 `requestLayout`）。
+  - **陀螺仪/重力流转光效 & 彩色焦散**：`LiquidGlassBackdropView` 新增前台低功耗 `Sensor.TYPE_GRAVITY` / `ACCELEROMETER` 倾角追踪（后台/切页自动注销），同步驱动主底栏与水滴透镜的双弧镜面高光随手腕倾斜实时流转，并在边缘高光中混入背后画面的高饱和彩色焦散。
+  - **点击/落位水面折射涟漪 + 整栏阻尼跟随**：轻点与切换 Tab 时在触点荡开一圈径向折射光波；横滑拖拽时整条底栏产生 `±3.5dp` 阻尼跟随位移（纯 `translationX`，绝不缩放 `TabHost`），松手弹簧回位；同步升级设置页 `LiquidPreviewStage` 支持实时拖拽体验破框水滴透镜。
+- `v2.6.1`（`v2.6.0` 水滴透镜 4 项实机体验精修）：
+  - **真·锐利背景折射与全边缘彩色焦散**：水滴透镜在膨胀/滑移态改为通过 `LiquidGlassBackdropView.drawSharpFeedForLens` 直接采集 1:1 未重度模糊的真实视频封面卡片 + 降低水滴内白雾至 ~10%，并加强 `LENS_AGSL_SOURCE` 边缘色散（`1.22 / 1.00 / 0.78`）与斜角彩度增强，使背后的视频封面与高对比度边缘也能产生酷安/iOS 26 同款清晰彩虹棱镜折射与焦散。
+  - **修复点按切换无动画**：收紧 `TabHost` `OnLayoutChangeListener` 仅在真实宽高变化且无运行中透镜动画时重对齐；为 `updateActiveTabIndicator` 增加 `TAG_LENS_TARGET_X` 去重守卫防止宿主连续回调取消动画，并加入滑行中段水滴鼓起（`0 → 0.85 → 0`），点按切 Tab 同样呈现完整水滴滑移与色散。
+  - **彻底消除残留灰色指示器**：Liquid Glass 模式下移除 Tab 项上的 `StateListDrawable` 灰色 `foreground`（避免长按/拦截时卡死在 `state_pressed`），由水滴透镜自身承担全部按压与切换视觉反馈。
+  - **修复边缘抽搐与拉出屏幕外灰块**：计算手指局部坐标时扣除 `host.translationX` 消除整栏阻尼跟随的坐标反馈振荡；按水滴实时动态半宽（`getCurrentHalfWidth() + 2dp`）严格钳位左右边界，彻底杜绝越界截断与屏幕外灰块。
+- `v2.6.2`：
+  - **修复悬浮底栏滚动自动隐藏（图标腰斩 & 半残停留）**：`setFloatingBarMinimized` 不再偏移 `@id/tab_icon`（彻底消除被 `@id/icon_layout` 截断下半截图标的问题），改为整条悬浮底栏纯 `translationY` 完整滑出屏幕底部并淡出（`alpha → 0f`），上划或滑回顶部时弹性浮现；同步将设置页开关文案更新为「悬浮底栏滚动自动隐藏」。
 
 ---
 
@@ -94,10 +106,10 @@
 
 ### 1. 待真机验证（当前最高优先级）
 
-- [ ] **`v2.5.2` 实机验收**：
-  - 横屏全屏播放页、竖屏全屏 Story 播放页及半屏详情页的弹幕开关图标（小电视「弹」+ 勾选角标）保持白色轮廓、右下角勾选角标已同步为当前主题主色（不再是粉色）。
-  - 竖屏全屏 Story 播放页左下角 UP 主 `+ 关注` 胶囊按钮背景与文字已同步当前主题主色与高对比度前景（不再是粉色）。
-  - 评论弹窗与横屏播放/弹幕设置抽屉继续保持零闪退与完整主题配色。
+- [ ] **`v2.6.0` 实机验收**：
+  - Liquid Glass 模式下按住并横滑底栏，水滴透镜上下破出底栏边框，划过「首页 / 关注 / 我的」时水滴内部图标与文字实时变为主题主色并伴随凸面放大、边缘弯曲与彩虹 RGB 棱镜色散。
+  - 微微晃动手机，底栏与水滴边缘的镜面高光随倾角平滑流转；轻点或切换 Tab 触发水面折射涟漪波，拖拽松手整栏阻尼回弹。
+  - 模块设置页实时预览舞台同样可直接拖动体验破框水滴透镜，MD3 模式与热切换保持零闪退。
 
 ### 2. 长期维护说明
 

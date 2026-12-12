@@ -12,6 +12,10 @@ import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -56,6 +60,38 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
     private var pointerY: Float = 0f
     private var pointerBoost: Float = 0f
     private var targetPointerBoost: Float = 0f
+
+    // Low-power gravity/gyro tilt specular rotation (only active while visible on screen!)
+    private var tiltX: Float = 0f
+    private var tiltY: Float = 0f
+    private var sensorRegistered = false
+    private var lensListenerRef: WeakReference<LiquidGlassLensView>? = null
+    private var lastBlurPadYPx: Int = 0
+    private var lastBlurHalfW: Int = 16
+    private var lastBlurHalfTotalH: Int = 16
+    private var lastBlurTotalH: Int = 16
+
+    private val tiltSensorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            if (!isShown || width <= 0 || height <= 0) return
+            // Normalize gravity X/Y to [-1, 1] and smooth with low-pass filter for silky specular flow
+            val rawX = (event.values.getOrNull(0) ?: 0f) / 9.81f
+            val rawY = ((event.values.getOrNull(1) ?: 0f) - 5.5f) / 9.81f
+            val nx = rawX.coerceIn(-1f, 1f)
+            val ny = rawY.coerceIn(-1f, 1f)
+            val nextX = tiltX + (nx - tiltX) * 0.14f
+            val nextY = tiltY + (ny - tiltY) * 0.14f
+            if (kotlin.math.abs(nextX - tiltX) > 0.008f || kotlin.math.abs(nextY - tiltY) > 0.008f) {
+                tiltX = nextX
+                tiltY = nextY
+                effectDirty = true
+                invalidate()
+                lensListenerRef?.get()?.setTiltOffset(tiltX, tiltY)
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
 
     // Dual pure-GPU RenderNodes: 0.5x blur pass -> 1:1 native-res AGSL refraction & rim pass
     private val blurNode = RenderNode("BiliLiquidBlurHalfRes")
@@ -187,6 +223,122 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
         needsRecord = true
         selfInvalidated = true
         invalidate()
+        lensListenerRef?.get()?.invalidate()
+    }
+
+    fun attachLensOverlay(lens: LiquidGlassLensView?) {
+        lensListenerRef = if (lens != null) WeakReference(lens) else null
+        lens?.setTiltOffset(tiltX, tiltY)
+    }
+
+    /**
+     * Draws the SHARP (unblurred 1:1) scrolling feed cards overlapping the water-drop lens rect
+     * directly into the lens's hardware RenderNode so `LENS_AGSL_SOURCE` refracts crisp thumbnail
+     * edges into genuine Coolapk / iOS 26 rainbow prism caustics (not blurry gray mush!).
+     */
+    fun drawSharpFeedForLens(
+        targetCanvas: Canvas,
+        lensLeftInBackdrop: Float,
+        lensTopInBackdrop: Float,
+        lensW: Float,
+        lensH: Float
+    ) {
+        val src = sourceRef?.get()
+        if (src == null || width <= 0 || height <= 0 || !src.isShown) {
+            targetCanvas.drawColor(scheme.surface)
+            return
+        }
+        if (isCapturing) {
+            drawCachedBlurForLens(targetCanvas, lensLeftInBackdrop, lensTopInBackdrop)
+            return
+        }
+        isCapturing = true
+        try {
+            targetCanvas.drawColor(scheme.surface)
+            val feedRv = resolveActiveFeedRecycler(src)
+            val pillLeftWin = myLoc[0]
+            val pillTopWin = myLoc[1]
+            val lensLeftWin = pillLeftWin + lensLeftInBackdrop
+            val lensTopWin = pillTopWin + lensTopInBackdrop
+            val lensRightWin = lensLeftWin + lensW
+            val lensBottomWin = lensTopWin + lensH
+            val padPx = (24f * resources.displayMetrics.density).toInt()
+
+            if (feedRv != null) {
+                val count = feedRv.childCount
+                for (i in 0 until count) {
+                    val child = feedRv.getChildAt(i) ?: continue
+                    if (!child.isShown || child.width <= 0 || child.height <= 0) continue
+                    child.getLocationInWindow(childLoc)
+                    val cLeft = childLoc[0]
+                    val cTop = childLoc[1]
+                    val cRight = cLeft + child.width
+                    val cBottom = cTop + child.height
+                    if (cRight < lensLeftWin - padPx || cLeft > lensRightWin + padPx ||
+                        cBottom < lensTopWin - padPx || cTop > lensBottomWin + padPx
+                    ) continue
+
+                    targetCanvas.save()
+                    targetCanvas.translate(cLeft - lensLeftWin, cTop - lensTopWin)
+                    child.draw(targetCanvas)
+                    targetCanvas.restore()
+                }
+            } else {
+                src.getLocationInWindow(srcLoc)
+                targetCanvas.save()
+                targetCanvas.translate(srcLoc[0] - lensLeftWin, srcLoc[1] - lensTopWin)
+                src.draw(targetCanvas)
+                targetCanvas.restore()
+            }
+        } catch (_: Throwable) {
+            drawCachedBlurForLens(targetCanvas, lensLeftInBackdrop, lensTopInBackdrop)
+        } finally {
+            isCapturing = false
+        }
+    }
+
+    /**
+     * Reuses this view's already-blurred hardware `blurNode` (which includes 10dp top & bottom
+     * overflow padding!) as a fast fallback.
+     */
+    fun drawCachedBlurForLens(targetCanvas: Canvas, lensLeftInBackdrop: Float, lensTopInBackdrop: Float) {
+        if (width <= 0 || height <= 0) return
+        if (needsRecord || !blurNode.hasDisplayList()) {
+            recordHardwareBackdrop()
+        }
+        if (blurNode.hasDisplayList() && lastBlurHalfW > 0 && lastBlurHalfTotalH > 0) {
+            targetCanvas.save()
+            targetCanvas.translate(-lensLeftInBackdrop, -lensTopInBackdrop - lastBlurPadYPx.toFloat())
+            targetCanvas.scale(
+                width.toFloat() / lastBlurHalfW.toFloat(),
+                lastBlurTotalH.toFloat() / lastBlurHalfTotalH.toFloat()
+            )
+            targetCanvas.drawRenderNode(blurNode)
+            targetCanvas.restore()
+        } else {
+            targetCanvas.drawColor(scheme.surface)
+        }
+    }
+
+    private fun registerTiltSensor() {
+        if (sensorRegistered || !isAttachedToWindow) return
+        runCatching {
+            val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+            val sensor = sm.getDefaultSensor(Sensor.TYPE_GRAVITY)
+                ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+                ?: return
+            sm.registerListener(tiltSensorListener, sensor, SensorManager.SENSOR_DELAY_UI)
+            sensorRegistered = true
+        }
+    }
+
+    private fun unregisterTiltSensor() {
+        if (!sensorRegistered) return
+        runCatching {
+            val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            sm?.unregisterListener(tiltSensorListener)
+        }
+        sensorRegistered = false
     }
 
     private fun registerListeners() {
@@ -210,12 +362,14 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         registerListeners()
+        registerTiltSensor()
         effectDirty = true
         needsRecord = true
     }
 
     override fun onDetachedFromWindow() {
         unregisterListeners()
+        unregisterTiltSensor()
         cachedFeedRvRef = null
         blurNode.discardDisplayList()
         glassNode.discardDisplayList()
@@ -226,12 +380,14 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility == VISIBLE) {
             registerListeners()
+            registerTiltSensor()
             cachedFeedRvRef = null
             effectDirty = true
             needsRecord = true
             invalidate()
         } else {
             unregisterListeners()
+            unregisterTiltSensor()
             blurNode.discardDisplayList()
             glassNode.discardDisplayList()
         }
@@ -334,19 +490,29 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
             val pillLeftWin = myLoc[0]
             val pillTopWin = myLoc[1]
             val pillBottomWin = pillTopWin + h
-            val padPx = (20f * resources.displayMetrics.density).toInt()
+            val padPx = (24f * resources.displayMetrics.density).toInt()
+            // Capture 10dp extra top & bottom inside blurNode so the overflowing water-drop lens
+            // refracts REAL live scrolling video thumbnails above and below the 64dp bar!
+            val padY = (10f * resources.displayMetrics.density).toInt()
+            val totalH = h + padY * 2
 
             val halfW = max(16, w ushr 1)
-            val halfH = max(16, h ushr 1)
+            val halfTotalH = max(16, totalH ushr 1)
             val sx = halfW.toFloat() / w.toFloat()
-            val sy = halfH.toFloat() / h.toFloat()
+            val sy = halfTotalH.toFloat() / totalH.toFloat()
 
-            blurNode.setPosition(0, 0, halfW, halfH)
+            lastBlurPadYPx = padY
+            lastBlurHalfW = halfW
+            lastBlurHalfTotalH = halfTotalH
+            lastBlurTotalH = totalH
+
+            blurNode.setPosition(0, 0, halfW, halfTotalH)
             blurNode.setClipToBounds(true)
-            val recBlur = blurNode.beginRecording(halfW, halfH)
+            val recBlur = blurNode.beginRecording(halfW, halfTotalH)
             try {
                 recBlur.drawColor(scheme.surface)
                 recBlur.scale(sx, sy)
+                recBlur.translate(0f, padY.toFloat())
                 if (feedRv != null) {
                     val count = feedRv.childCount
                     for (i in 0 until count) {
@@ -380,13 +546,15 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
             glassNode.setClipToBounds(true)
             val recGlass = glassNode.beginRecording(w, h)
             try {
-                recGlass.scale(w.toFloat() / halfW.toFloat(), h.toFloat() / halfH.toFloat())
+                recGlass.translate(0f, -padY.toFloat())
+                recGlass.scale(w.toFloat() / halfW.toFloat(), totalH.toFloat() / halfTotalH.toFloat())
                 recGlass.drawRenderNode(blurNode)
             } finally {
                 glassNode.endRecording()
             }
 
             needsRecord = false
+            lensListenerRef?.get()?.invalidate()
         } catch (_: Throwable) {
             // Never disrupt host rendering
         } finally {
@@ -425,6 +593,7 @@ class LiquidGlassBackdropView(context: Context) : View(context) {
             )
             shader.setFloatUniform("uPointerPos", pointerX, pointerY)
             shader.setFloatUniform("uPointerBoost", pointerBoost)
+            shader.setFloatUniform("uTiltOffset", tiltX, tiltY)
 
             glassNode.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "uBackdrop"))
         } else {

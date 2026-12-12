@@ -215,7 +215,7 @@ class SettingsActivity : AppCompatActivity() {
             col.addView(makeSwitchRow("深度美化二级高频页面", "适配动态/详情推荐/搜索芯片/历史/收藏/空间/我的分组卡片", settings.polishSecondaryPages, scheme) {
                 updateSettings(settings.copy(polishSecondaryPages = it))
             })
-            col.addView(makeSwitchRow("悬浮底栏滚动自动收缩", "Liquid Glass 与 MD3 悬浮底栏下划自动精简、上划弹性展开", settings.floatingBarAutoMinimize, scheme) {
+            col.addView(makeSwitchRow("悬浮底栏滚动自动隐藏", "Liquid Glass 与 MD3 悬浮底栏下划平滑隐藏、上划弹性浮现", settings.floatingBarAutoMinimize, scheme) {
                 updateSettings(settings.copy(floatingBarAutoMinimize = it))
             })
             addView(col)

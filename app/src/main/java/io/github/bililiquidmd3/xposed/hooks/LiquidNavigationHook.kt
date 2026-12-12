@@ -2,6 +2,7 @@ package io.github.bililiquidmd3.xposed.hooks
 
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
@@ -33,6 +34,7 @@ import de.robv.android.xposed.XposedHelpers
 import io.github.bililiquidmd3.config.Md3BottomBarStyle
 import io.github.bililiquidmd3.config.ModuleConfig
 import io.github.bililiquidmd3.design.LiquidGlassBackdropView
+import io.github.bililiquidmd3.design.LiquidGlassLensView
 import io.github.bililiquidmd3.design.LiquidGlassShader
 import io.github.bililiquidmd3.design.Md3ColorScheme
 import io.github.bililiquidmd3.xposed.BiliIdCache
@@ -63,6 +65,9 @@ object LiquidNavigationHook {
     private const val TAG_TAB_PRESS_BOUND = 0x5B11000A
     private const val TAG_PILL_ANIMATOR = 0x5B11000B
     private const val TAG_BAR_MINIMIZED = 0x5B11000D
+    private const val TAG_GLASS_LENS = 0x5B11000E
+    private const val TAG_LENS_ANIMATOR = 0x5B11000F
+    private const val TAG_LENS_TARGET_X = 0x5B110010
 
     private var scrollAccumDy = 0f
 
@@ -470,12 +475,17 @@ object LiquidNavigationHook {
             applyPureLiquidGlassBottomBar(tabHost)
         }
 
-        // Re-align active pill automatically whenever TabHost layout size changes (e.g. rotation / inset update)
+        // Re-align active pill ONLY when TabHost's actual width/height changes (e.g. rotation / inset update)
+        // NEVER cancel an active tap-switch glide animation on child relayout!
         if (tabHost.getTag(TAG_LAYOUT_LISTENER) != true) {
             tabHost.setTag(TAG_LAYOUT_LISTENER, true)
-            tabHost.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                if (v is FrameLayout && shouldHookBottomBar()) {
-                    v.post { updateActiveTabIndicator(v, getActiveTabIndex(v), animate = false) }
+            tabHost.addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                val sizeChanged = (right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)
+                if (sizeChanged && v is FrameLayout && shouldHookBottomBar()) {
+                    val runningLens = (v.findViewWithTag<View>(TAG_GLASS_LENS)?.getTag(TAG_LENS_ANIMATOR) as? ValueAnimator)?.isRunning == true
+                    if (!runningLens) {
+                        v.post { updateActiveTabIndicator(v, getActiveTabIndex(v), animate = false) }
+                    }
                 }
             }
         }
@@ -496,6 +506,8 @@ object LiquidNavigationHook {
         val dp = { v: Float -> (v * density).toInt() }
 
         tabHost.findViewWithTag<View>(TAG_GLASS_BACKDROP)?.let { tabHost.removeView(it) }
+        tabHost.findViewWithTag<View>(TAG_GLASS_LENS)?.let { tabHost.removeView(it) }
+        tabHost.translationX = 0f
         // Reset any previous floating scroll-minimize transform cleanly on hot mode switch
         setFloatingBarMinimized(tabHost, minimized = false, animate = false)
 
@@ -681,15 +693,14 @@ object LiquidNavigationHook {
         tabHost.setPadding(0, 0, 0, 0)
         tabHost.setBackgroundColor(Color.TRANSPARENT)
         tabHost.background = null
-        tabHost.elevation = 10f * density
+        // Allow the floating iOS 26 / Coolapk water-drop lens to physically overflow (+6dp top & bottom)
+        // while keeping the outer 64dp glass bar rounded with elevation via `backdrop`!
+        tabHost.elevation = 0f
+        tabHost.translationX = 0f
         tabHost.clipToPadding = false
-        tabHost.clipChildren = true
-        tabHost.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
-            }
-        }
-        tabHost.clipToOutline = true
+        tabHost.clipChildren = false
+        tabHost.clipToOutline = false
+        (tabHost.parent as? ViewGroup)?.clipChildren = false
 
         bindUnifiedTabHostInsets(tabHost)
         tabHost.requestApplyInsets()
@@ -712,7 +723,7 @@ object LiquidNavigationHook {
         // CRITICAL: Strip @id/tab_background, @id/bottom_tab_divider, and opaque inner containers!
         stripTabHostLegacyChrome(tabHost, fillParentHeight = true)
 
-        // Inject full-size LiquidGlassBackdropView at index 0
+        // Inject full-size LiquidGlassBackdropView at index 0 (carries the rounded capsule clip & shadow!)
         var backdrop = tabHost.findViewWithTag<LiquidGlassBackdropView>(TAG_GLASS_BACKDROP)
         if (backdrop == null) {
             backdrop = LiquidGlassBackdropView(ctx).apply {
@@ -724,13 +735,32 @@ object LiquidNavigationHook {
             }
             tabHost.addView(backdrop, 0)
         }
+        backdrop.elevation = 10f * density
+        backdrop.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+            }
+        }
+        backdrop.clipToOutline = true
         backdrop.cornerRadiusPx = radiusPx
-        // Light mode uses 0.26 highlight-weighted cool slate wash so white cards never blow out to solid #FFFFFF!
-        backdrop.dimStrength = if (scheme.isDark) 0.14f else 0.26f
+        backdrop.dimStrength = if (scheme.isDark) 0.14f else 0.16f
         backdrop.updateStyle(scheme, settings)
         backdrop.bindSource(contentSibling)
 
-        // Inject translucent Liquid Lens active indicator at index 1
+        // Ensure Tab icon container floats cleanly above `backdrop` (11dp > 10dp) and never clips overflow
+        val tabContainer = findHorizontalTabContainer(tabHost)
+        tabContainer?.apply {
+            clipChildren = false
+            clipToPadding = false
+            elevation = 11f * density
+            (this.parent as? ViewGroup)?.takeIf { it !== tabHost }?.apply {
+                clipChildren = false
+                clipToPadding = false
+                elevation = 11f * density
+            }
+        }
+
+        // Keep TAG_ACTIVE_PILL hidden in Liquid Glass mode (MD3 uses it; LG uses the real AGSL lens overlay!)
         var activePill = tabHost.findViewWithTag<View>(TAG_ACTIVE_PILL)
         if (activePill == null) {
             activePill = View(ctx).apply {
@@ -743,18 +773,26 @@ object LiquidNavigationHook {
             }
             tabHost.addView(activePill, 1)
         }
-        activePill.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 25f * density
-            setColor(scheme.glassIndicatorFill)
-            setStroke(
-                (1.1f * density).toInt().coerceAtLeast(1),
-                Md3ColorScheme.withAlpha(
-                    if (scheme.isDark) Color.WHITE else scheme.primary,
-                    if (scheme.isDark) 0.42f else 0.28f
-                )
-            )
+        activePill.visibility = View.INVISIBLE
+
+        // Inject iOS 26 / Coolapk Floating Magnifying Water-Drop Lens Overlay ABOVE @id/container!
+        var lensView = tabHost.findViewWithTag<LiquidGlassLensView>(TAG_GLASS_LENS)
+        if (lensView == null) {
+            lensView = LiquidGlassLensView(ctx).apply {
+                tag = TAG_GLASS_LENS
+                layoutParams = FrameLayout.LayoutParams(dp(120f), dp(84f)).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                }
+            }
+            tabHost.addView(lensView)
+        } else {
+            lensView.bringToFront()
         }
+        lensView.elevation = 14f * density
+        lensView.visibility = View.VISIBLE
+        lensView.updateStyle(scheme, settings)
+        lensView.bindHostLayers(backdrop, tabContainer)
+        backdrop.attachLensOverlay(lensView)
 
         attachLiquidDragController(tabHost, backdrop, activePill)
         setFloatingBarMinimized(tabHost, minimized = false, animate = false)
@@ -907,8 +945,13 @@ object LiquidNavigationHook {
             tabHost.setTag(TAG_BAR_MINIMIZED, minimized)
 
             val density = tabHost.resources.displayMetrics.density
-            // Pure translationY + label fade (NEVER scale TabHost so LiquidGlass RenderNode stays 100% stable!)
-            val targetTy = if (minimized) 14f * density else 0f
+            val bottomMargin = (tabHost.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: (24f * density).toInt()
+            val barH = tabHost.height.takeIf { it > 0 } ?: (64f * density).toInt()
+            // Pure translationY + alpha full slide-hide off-screen:
+            // - Never shifts @id/tab_icon inside @id/icon_layout (zero bottom-half icon clipping!)
+            // - Never scales TabHost (keeps LiquidGlass RenderNode 100% crash-free!)
+            val targetTy = if (minimized) (barH + bottomMargin + 24f * density) else 0f
+            val targetAlpha = if (minimized) 0f else 1f
             tabHost.scaleX = 1f
             tabHost.scaleY = 1f
 
@@ -916,41 +959,14 @@ object LiquidNavigationHook {
                 tabHost.animate().cancel()
                 tabHost.animate()
                     .translationY(targetTy)
-                    .setDuration(if (minimized) 220L else 260L)
-                    .setInterpolator(if (minimized) DecelerateInterpolator() else OvershootInterpolator(1.06f))
+                    .alpha(targetAlpha)
+                    .setDuration(if (minimized) 240L else 280L)
+                    .setInterpolator(if (minimized) DecelerateInterpolator() else OvershootInterpolator(1.05f))
                     .start()
             } else {
                 tabHost.animate().cancel()
                 tabHost.translationY = targetTy
-            }
-
-            val container = findHorizontalTabContainer(tabHost) ?: return
-            val textId = BiliIdCache.tabText
-            val iconId = BiliIdCache.tabIcon
-            for (i in 0 until container.childCount) {
-                val child = container.getChildAt(i)
-                if (textId != 0) {
-                    (child.findViewById<View>(textId) as? TextView)?.let { tv ->
-                        val alphaVal = if (minimized) 0f else if (child.isSelected) 1f else 0.84f
-                        if (animate) {
-                            tv.animate().alpha(alphaVal).setDuration(160L).start()
-                        } else {
-                            tv.animate().cancel()
-                            tv.alpha = alphaVal
-                        }
-                    }
-                }
-                if (iconId != 0) {
-                    child.findViewById<View>(iconId)?.let { iv ->
-                        val iconTy = if (minimized) 7f * density else 0f
-                        if (animate) {
-                            iv.animate().translationY(iconTy).setDuration(200L).start()
-                        } else {
-                            iv.animate().cancel()
-                            iv.translationY = iconTy
-                        }
-                    }
-                }
+                tabHost.alpha = targetAlpha
             }
         }
     }
@@ -1121,6 +1137,78 @@ object LiquidNavigationHook {
                 activePill.scaleY = 1f
                 activePill.visibility = View.VISIBLE
             }
+        } else if (!isMd3) {
+            // iOS 26 / Coolapk Floating Magnifying Water-Drop Lens positioning & spring glide
+            val lens = tabHost.findViewWithTag<LiquidGlassLensView>(TAG_GLASS_LENS)
+            activePill.visibility = View.INVISIBLE
+            if (lens != null) {
+                val padH = (6f * density).toInt()
+                val restW = (targetChild.width - padH * 2).coerceAtLeast((60f * density).toInt()).toFloat()
+                val restH = (tabHost.height - (12f * density).toInt()).coerceIn((44f * density).toInt(), (52f * density).toInt()).toFloat()
+                val maxW = (restW * 1.24f).toInt().coerceAtMost((tabHost.width - (8f * density).toInt()).coerceAtLeast((92f * density).toInt()))
+                val maxH = (84f * density).toInt()
+                val lp = lens.layoutParams as FrameLayout.LayoutParams
+                if (lp.width != maxW || lp.height != maxH) {
+                    lp.width = maxW
+                    lp.height = maxH
+                    lp.gravity = Gravity.TOP or Gravity.START
+                    lens.layoutParams = lp
+                }
+                lens.setRestDimensions(restW, restH, tabHost.height.toFloat())
+
+                val existingAnim = lens.getTag(TAG_LENS_ANIMATOR) as? ValueAnimator
+                val existingTargetX = lens.getTag(TAG_LENS_TARGET_X) as? Float
+                // Deduplicate rapid back-to-back Bilibili callbacks (setCurrentItem + c0) targeting the same tab!
+                if (existingAnim != null && existingAnim.isRunning && existingTargetX != null &&
+                    kotlin.math.abs(existingTargetX - childCenterX) < 4f
+                ) {
+                    return
+                }
+                existingAnim?.cancel()
+
+                val centerY = tabHost.height * 0.5f
+                val startX = lens.getLensCenterX().takeIf { it > 1f } ?: childCenterX
+                if (animate && lens.visibility == View.VISIBLE && kotlin.math.abs(childCenterX - startX) > 2f) {
+                    val dist = kotlin.math.abs(childCenterX - startX)
+                    val peakStretch = (0.06f + dist / (tabHost.width.coerceAtLeast(1) * 4.5f)).coerceAtMost(0.14f)
+                    val glide = ValueAnimator.ofFloat(startX, childCenterX).apply {
+                        duration = 360L
+                        interpolator = OvershootInterpolator(1.12f)
+                        addUpdateListener { anim ->
+                            val frac = anim.animatedFraction.coerceIn(0f, 1f)
+                            val curX = anim.animatedValue as Float
+                            // Smooth mid-flight water-drop swell (0 -> 0.85 -> 0) so even a tap visibly pops
+                            // into a crystal-clear magnifying droplet with rainbow RGB prism dispersion!
+                            val bell = kotlin.math.sin(frac * Math.PI).toFloat()
+                            lens.setDragProgressImmediate(bell * 0.85f)
+                            lens.setVelocityStretch(bell * peakStretch)
+                            val halfW = lens.getCurrentHalfWidth() + 2f * density
+                            val safeX = curX.coerceIn(halfW, (tabHost.width - halfW).coerceAtLeast(halfW))
+                            lens.setLensCenter(safeX, centerY)
+                            backdrop?.setActiveFocalPoint(safeX, centerY, boost = 0.92f)
+                            backdrop?.markDirty()
+                        }
+                        addListener(object : android.animation.AnimatorListenerAdapter() {
+                            override fun onAnimationEnd(animation: android.animation.Animator) {
+                                lens.setDragProgressImmediate(0f)
+                                lens.setVelocityStretch(0f)
+                                lens.setLensCenter(childCenterX, centerY)
+                            }
+                        })
+                    }
+                    lens.setTag(TAG_LENS_TARGET_X, childCenterX)
+                    lens.setTag(TAG_LENS_ANIMATOR, glide)
+                    glide.start()
+                    lens.triggerRipple(childCenterX, centerY)
+                } else {
+                    lens.setDragProgressImmediate(0f)
+                    lens.setVelocityStretch(0f)
+                    lens.setLensCenter(childCenterX, centerY)
+                    lens.visibility = View.VISIBLE
+                }
+                backdrop?.setActiveFocalPoint(childCenterX, centerY, boost = 0.82f)
+                backdrop?.invalidateFeedCache()
+            }
         } else {
             val padH = (8f * density).toInt()
             val desiredWidth = (targetChild.width - padH * 2).coerceAtLeast((56f * density).toInt())
@@ -1137,27 +1225,14 @@ object LiquidNavigationHook {
 
             if (animate && activePill.visibility == View.VISIBLE) {
                 val dist = kotlin.math.abs(targetX - activePill.translationX)
-                val stretchPeak = if (isMd3Floating) {
-                    (1.10f + (dist / (tabHost.width.coerceAtLeast(1) * 4f))).coerceAtMost(1.20f)
-                } else {
-                    (1.14f + (dist / (tabHost.width.coerceAtLeast(1) * 3.2f))).coerceAtMost(1.26f)
-                }
-                val squashValley = if (isMd3Floating) 0.93f else 0.89f
-                val moveX = ObjectAnimator.ofFloat(activePill, View.TRANSLATION_X, activePill.translationX, targetX).apply {
-                    if (!isMd3 && backdrop != null) {
-                        addUpdateListener {
-                            val curCenter = activePill.translationX + desiredWidth * 0.5f
-                            backdrop.setActiveFocalPoint(curCenter, tabHost.height * 0.5f, boost = 0.92f)
-                            backdrop.markDirty()
-                        }
-                    }
-                }
+                val stretchPeak = (1.10f + (dist / (tabHost.width.coerceAtLeast(1) * 4f))).coerceAtMost(1.20f)
+                val moveX = ObjectAnimator.ofFloat(activePill, View.TRANSLATION_X, activePill.translationX, targetX)
                 val pulseX = ObjectAnimator.ofFloat(activePill, View.SCALE_X, 1f, stretchPeak, 1f)
-                val pulseY = ObjectAnimator.ofFloat(activePill, View.SCALE_Y, 1f, squashValley, 1f)
+                val pulseY = ObjectAnimator.ofFloat(activePill, View.SCALE_Y, 1f, 0.93f, 1f)
                 val animSet = AnimatorSet().apply {
                     playTogether(moveX, pulseX, pulseY)
-                    duration = if (isMd3Floating) 280L else 310L
-                    interpolator = OvershootInterpolator(if (isMd3Floating) 1.05f else 1.15f)
+                    duration = 280L
+                    interpolator = OvershootInterpolator(1.05f)
                 }
                 activePill.setTag(TAG_PILL_ANIMATOR, animSet)
                 animSet.start()
@@ -1166,11 +1241,6 @@ object LiquidNavigationHook {
                 activePill.scaleX = 1f
                 activePill.scaleY = 1f
                 activePill.visibility = View.VISIBLE
-            }
-
-            if (!isMd3) {
-                backdrop?.setActiveFocalPoint(childCenterX, tabHost.height * 0.5f, boost = 0.82f)
-                backdrop?.invalidateFeedCache()
             }
         }
 
@@ -1210,7 +1280,10 @@ object LiquidNavigationHook {
         val isMd3 = ModuleConfig.current.isMd3
         val density = context.resources.displayMetrics.density
 
-        // Attach authentic mode-exclusive press feedback (MD3 capsule Ripple vs Liquid Glass iOS Touch Highlight)
+        // Attach authentic mode-exclusive press feedback:
+        // - MD3: capsule RippleDrawable
+        // - Liquid Glass: ZERO gray StateListDrawable foreground (prevents stuck gray pills on long-press/drag;
+        //   the overflowing AGSL water-drop lens + caustic ripple IS the authentic iOS 26 press indicator!)
         val insetH = ((if (isMd3) 8f else 4f) * density).toInt()
         val insetV = ((if (isMd3) 6f else 4f) * density).toInt()
         val pressRadius = (if (isMd3) 24f else 28f) * density
@@ -1229,19 +1302,7 @@ object LiquidNavigationHook {
                 insetH, insetV, insetH, insetV
             )
         } else {
-            val pressed = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = pressRadius
-                setColor(
-                    if (scheme.isDark) Color.argb(34, 255, 255, 255)
-                    else Color.argb(20, 0, 0, 0)
-                )
-            }
-            val sld = StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_pressed), pressed)
-                addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
-            }
-            InsetDrawable(sld, insetH, insetV, insetH, insetV)
+            null
         }
 
         // Bind unified long-press & horizontal drag-to-switch controller (works identically on MD3 Docked, MD3 Floating & Liquid Glass!)
@@ -1371,6 +1432,7 @@ object LiquidNavigationHook {
             container: ViewGroup,
             pill: View,
             backdrop: LiquidGlassBackdropView?,
+            lens: LiquidGlassLensView?,
             rawX: Float,
             fromLongPress: Boolean
         ) {
@@ -1378,6 +1440,7 @@ object LiquidNavigationHook {
             v.parent?.requestDisallowInterceptTouchEvent(true)
             v.isPressed = false
             (pill.getTag(TAG_PILL_ANIMATOR) as? AnimatorSet)?.cancel()
+            (lens?.getTag(TAG_LENS_ANIMATOR) as? ValueAnimator)?.cancel()
 
             host.getLocationInWindow(hostLoc)
             val localX = (rawX - hostLoc[0]).coerceIn(0f, host.width.toFloat())
@@ -1385,30 +1448,40 @@ object LiquidNavigationHook {
             lastHoverIdx = hoverIdx
 
             val isMd3 = ModuleConfig.current.isMd3
-            val targetScaleX = if (isMd3) 1.09f else 1.13f
-            val targetScaleY = if (isMd3) 1.05f else 0.91f
-            val pillW = pill.width.toFloat().coerceAtLeast(1f)
-            val pad = 8f * host.resources.displayMetrics.density
-            val clampedX = (localX - pillW * 0.5f).coerceIn(pad, (host.width - pillW - pad).coerceAtLeast(pad))
+            val density = host.resources.displayMetrics.density
+            if (isMd3) {
+                val pillW = pill.width.toFloat().coerceAtLeast(1f)
+                val pad = 8f * density
+                val clampedX = (localX - pillW * 0.5f).coerceIn(pad, (host.width - pillW - pad).coerceAtLeast(pad))
 
-            pill.animate().cancel()
-            pill.animate()
-                .translationX(clampedX)
-                .scaleX(targetScaleX)
-                .scaleY(targetScaleY)
-                .setDuration(110L)
-                .setInterpolator(DecelerateInterpolator())
-                .start()
-
-            if (!isMd3 && backdrop != null) {
-                backdrop.setActiveFocalPoint(localX, host.height * 0.5f, boost = 1.0f)
-                backdrop.markDirty()
+                pill.animate().cancel()
+                pill.animate()
+                    .translationX(clampedX)
+                    .scaleX(1.09f)
+                    .scaleY(1.05f)
+                    .setDuration(110L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+                applyTabPreviewHighlight(container, hoverIdx, animateBounce = true)
+            } else {
+                // Liquid Glass iOS 26 / Coolapk mode:
+                // Keep all underlying tab icons in unselected color so ONLY the portion physically inside
+                // the overflowing water-drop lens turns `scheme.primary` with convex magnification & RGB prism!
+                applyTabPreviewHighlight(container, hoverIdx = -1, animateBounce = false)
+                lens?.setDragActive(true, animate = true)
+                val halfW = (lens?.getCurrentHalfWidth() ?: (48f * density)) + 2f * density
+                val clampedCenter = localX.coerceIn(halfW, (host.width - halfW).coerceAtLeast(halfW))
+                lens?.setLensCenter(clampedCenter, host.height * 0.5f)
+                lens?.triggerRipple(clampedCenter, host.height * 0.5f)
+                if (backdrop != null) {
+                    backdrop.setActiveFocalPoint(clampedCenter, host.height * 0.5f, boost = 1.0f)
+                    backdrop.markDirty()
+                }
             }
 
             host.performHapticFeedback(
                 if (fromLongPress) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.CLOCK_TICK
             )
-            applyTabPreviewHighlight(container, hoverIdx, animateBounce = true)
         }
 
         itemView.setOnTouchListener { v, ev ->
@@ -1421,6 +1494,7 @@ object LiquidNavigationHook {
             val container = host?.let { findHorizontalTabContainer(it) }
             val backdrop = host?.findViewWithTag<LiquidGlassBackdropView>(TAG_GLASS_BACKDROP)
             val pill = host?.findViewWithTag<View>(TAG_ACTIVE_PILL)
+            val lens = host?.findViewWithTag<LiquidGlassLensView>(TAG_GLASS_LENS)
 
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -1434,7 +1508,7 @@ object LiquidNavigationHook {
                     lastHoverIdx = host?.let { getActiveTabIndex(it) } ?: -1
 
                     // Immediate tactile press feedback
-                    val downScale = if (isMd3) 0.94f else 0.91f
+                    val downScale = if (isMd3) 0.94f else 0.92f
                     targetAnim.animate().cancel()
                     targetAnim.animate()
                         .scaleX(downScale)
@@ -1446,10 +1520,13 @@ object LiquidNavigationHook {
                     if (!isMd3 && host != null && backdrop != null) {
                         host.getLocationInWindow(hostLoc)
                         v.getLocationInWindow(itemLoc)
-                        backdrop.setActiveFocalPoint((itemLoc[0] - hostLoc[0]) + ev.x, (itemLoc[1] - hostLoc[1]) + ev.y, boost = 0.95f)
+                        val tx = (itemLoc[0] - hostLoc[0]) + ev.x
+                        val ty = (itemLoc[1] - hostLoc[1]) + ev.y
+                        backdrop.setActiveFocalPoint(tx, ty, boost = 0.95f)
                         backdrop.markDirty()
+                        lens?.triggerRipple(tx, ty)
                     }
-                    if (pill != null && v.isSelected) {
+                    if (isMd3 && pill != null && v.isSelected) {
                         pill.animate().cancel()
                         pill.animate().scaleX(1.06f).scaleY(1.04f).setDuration(90L).start()
                     }
@@ -1459,7 +1536,7 @@ object LiquidNavigationHook {
                     if (dragEnabled && host != null && container != null && pill != null && container.childCount > 1) {
                         val r = Runnable {
                             if (!isSliding && v.isAttachedToWindow) {
-                                enterSlideMode(v, host, container, pill, backdrop, lastRawX, fromLongPress = true)
+                                enterSlideMode(v, host, container, pill, backdrop, lens, lastRawX, fromLongPress = true)
                             }
                         }
                         longPressRunnable = r
@@ -1484,7 +1561,7 @@ object LiquidNavigationHook {
                             longPressRunnable?.let { v.removeCallbacks(it) }
                             longPressRunnable = null
                             targetAnim.animate().scaleX(1f).scaleY(1f).setDuration(80L).start()
-                            enterSlideMode(v, host, container, pill, backdrop, ev.rawX, fromLongPress = false)
+                            enterSlideMode(v, host, container, pill, backdrop, lens, ev.rawX, fromLongPress = false)
                             return@setOnTouchListener true
                         }
                         return@setOnTouchListener false
@@ -1492,32 +1569,48 @@ object LiquidNavigationHook {
 
                     // Active live slide tracking
                     if (host != null && container != null && pill != null) {
+                        val density = host.resources.displayMetrics.density
                         host.getLocationInWindow(hostLoc)
-                        val localX = (ev.rawX - hostLoc[0]).coerceIn(0f, host.width.toFloat())
-                        val pillW = pill.width.toFloat().coerceAtLeast(1f)
-                        val pad = 8f * host.resources.displayMetrics.density
-                        val clampedX = (localX - pillW * 0.5f).coerceIn(pad, (host.width - pillW - pad).coerceAtLeast(pad))
+                        // CRITICAL: subtract host.translationX from hostLoc[0] so whole-bar rubber-band
+                        // NEVER feeds back into localX (eliminates edge twitching / oscillation!)
+                        val restingHostLeft = hostLoc[0] - host.translationX
+                        val localX = (ev.rawX - restingHostLeft).coerceIn(0f, host.width.toFloat())
+                        val speedRatio = (kotlin.math.abs(vx) / (18f * density)).coerceIn(0f, 1f)
 
-                        // Velocity-aware elastic morphing during slide
-                        val speedRatio = (kotlin.math.abs(vx) / (18f * host.resources.displayMetrics.density)).coerceIn(0f, 1f)
-                        val stretchX = (if (isMd3) 1.07f else 1.10f) + speedRatio * (if (isMd3) 0.11f else 0.15f)
-                        val squashY = (if (isMd3) 0.96f else 0.92f) - speedRatio * (if (isMd3) 0.05f else 0.07f)
-
-                        pill.animate().cancel()
-                        pill.translationX = clampedX
-                        pill.scaleX = pill.scaleX + (stretchX - pill.scaleX) * 0.35f
-                        pill.scaleY = pill.scaleY + (squashY - pill.scaleY) * 0.35f
-
-                        if (!isMd3 && backdrop != null) {
-                            backdrop.setActiveFocalPoint(localX, host.height * 0.5f, boost = 1.0f)
-                            backdrop.markDirty()
+                        if (isMd3) {
+                            val pillW = pill.width.toFloat().coerceAtLeast(1f)
+                            val pad = 8f * density
+                            val clampedX = (localX - pillW * 0.5f).coerceIn(pad, (host.width - pillW - pad).coerceAtLeast(pad))
+                            val stretchX = 1.07f + speedRatio * 0.11f
+                            val squashY = 0.96f - speedRatio * 0.05f
+                            pill.animate().cancel()
+                            pill.translationX = clampedX
+                            pill.scaleX = pill.scaleX + (stretchX - pill.scaleX) * 0.35f
+                            pill.scaleY = pill.scaleY + (squashY - pill.scaleY) * 0.35f
+                        } else {
+                            // Strictly clamp center by dynamic halfWidth so lens NEVER overflows horizontally
+                            // past tabHost edges or pulls in off-screen gray space!
+                            lens?.setVelocityStretch(speedRatio * 0.14f)
+                            val halfW = (lens?.getCurrentHalfWidth() ?: (48f * density)) + 2f * density
+                            val clampedCenter = localX.coerceIn(halfW, (host.width - halfW).coerceAtLeast(halfW))
+                            lens?.setLensCenter(clampedCenter, host.height * 0.5f)
+                            // Whole-bar subtle rubber-band horizontal follow (±3dp, pure translationX, zero feedback!)
+                            val normOffset = ((localX - host.width * 0.5f) / (host.width * 0.5f).coerceAtLeast(1f)).coerceIn(-1f, 1f)
+                            val targetBarTx = normOffset * 3.0f * density
+                            host.translationX = host.translationX + (targetBarTx - host.translationX) * 0.28f
+                            if (backdrop != null) {
+                                backdrop.setActiveFocalPoint(clampedCenter, host.height * 0.5f, boost = 1.0f)
+                                backdrop.markDirty()
+                            }
                         }
 
                         val hoverIdx = resolveHoverIndex(container, host, localX)
                         if (hoverIdx != lastHoverIdx) {
                             lastHoverIdx = hoverIdx
                             host.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            applyTabPreviewHighlight(container, hoverIdx, animateBounce = true)
+                            if (isMd3) {
+                                applyTabPreviewHighlight(container, hoverIdx, animateBounce = true)
+                            }
                         }
                     }
                     true
@@ -1538,13 +1631,23 @@ object LiquidNavigationHook {
                     if (isSliding && host != null && container != null && pill != null) {
                         isSliding = false
                         v.parent?.requestDisallowInterceptTouchEvent(false)
-                        pill.animate().cancel()
-                        pill.animate()
-                            .scaleX(1f)
-                            .scaleY(1f)
-                            .setDuration(220L)
-                            .setInterpolator(OvershootInterpolator(1.25f))
-                            .start()
+                        if (isMd3) {
+                            pill.animate().cancel()
+                            pill.animate()
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(220L)
+                                .setInterpolator(OvershootInterpolator(1.25f))
+                                .start()
+                        } else {
+                            lens?.setDragActive(false, animate = true)
+                            host.animate().cancel()
+                            host.animate()
+                                .translationX(0f)
+                                .setDuration(260L)
+                                .setInterpolator(OvershootInterpolator(1.3f))
+                                .start()
+                        }
 
                         val currentActive = getActiveTabIndex(host)
                         val targetIdx = lastHoverIdx.coerceIn(0, (container.childCount - 1).coerceAtLeast(0))
