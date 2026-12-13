@@ -1973,10 +1973,13 @@ object Md3SurfaceAndOverlayHook {
                 (cur.background !is ColorDrawable || (cur.background as ColorDrawable).alpha > 12)
 
             if (isShellLayout || !hasVisibleBg) {
-                // Find the actual visible content panel inside the transparent wrapper (skipping touch_outside spacers)
+                // Find the actual visible main content panel inside the transparent wrapper (skipping touch_outside spacers).
+                // CRITICAL: If there are >=2 stacked solid content blocks (e.g. Favorite Picker sheet: folder list on top +
+                // "完成" action bar at bottom), NEVER peel down to just the bottom button bar!
                 var bestChild: View? = null
-                var bestBottom = -1
+                var bestHeight = -1
                 var visibleCount = 0
+                var solidPanelCount = 0
                 for (i in 0 until cur.childCount) {
                     val c = cur.getChildAt(i)
                     if (c.visibility != View.VISIBLE || c.height <= 0) continue
@@ -1985,15 +1988,22 @@ object Md3SurfaceAndOverlayHook {
                     visibleCount++
                     val childHasBg = c.background != null &&
                         (c.background !is ColorDrawable || (c.background as ColorDrawable).alpha > 12)
-                    // Prefer bottom-most panel with its own background or ViewGroup structure
+                    if (childHasBg) solidPanelCount++
                     if (childHasBg || (c is ViewGroup && c.childCount > 0)) {
-                        if (c.bottom >= bestBottom) {
-                            bestBottom = c.bottom
+                        if (c.height > bestHeight) {
+                            bestHeight = c.height
                             bestChild = c
                         }
                     }
                 }
-                if (bestChild != null && (isShellLayout || bestChild.height < cur.height - 24 || visibleCount == 1)) {
+                // Composite multi-panel sheet (e.g. list + bottom "完成" bar) -> leave native layout intact!
+                if (solidPanelCount >= 2 && !isShellLayout) {
+                    return null
+                }
+                if (bestChild != null &&
+                    bestChild.height >= (cur.height * 0.35f).toInt() &&
+                    (isShellLayout || bestChild.height < cur.height - 24 || visibleCount == 1)
+                ) {
                     cur = bestChild
                     depth++
                     continue
@@ -2008,6 +2018,13 @@ object Md3SurfaceAndOverlayHook {
         if (isComposeHostOrInput(cur)) return null
         // Safety guard: never paint full-screen overlay dialogs (e.g. player gesture / transparent tutorial overlays)
         if (cur.height > (screenH * 0.88f).toInt()) return null
+        // Never paint an intentionally transparent floating bar (e.g. Coin throw overlay bottom controls with
+        // white text directly over a dark scrim) into a solid light sheet!
+        val finalHasBg = cur.background != null &&
+            (cur.background !is ColorDrawable || (cur.background as ColorDrawable).alpha > 12)
+        if (!finalHasBg && (BiliIdCache.designBottomSheet == 0 || cur.id != BiliIdCache.designBottomSheet)) {
+            return null
+        }
         return cur
     }
 
@@ -2030,9 +2047,15 @@ object Md3SurfaceAndOverlayHook {
                         runCatching {
                             if (!dialog.isShowing) return@runCatching
                             // Jetpack Compose dialogs (e.g. CommentLightPublishDialog, PlayerSettingDialog, DanmakuSettingsDialog)
-                            // draw their own Canvas surface and receive theme colors via ThemeColorHook.hookComposeThemeColors;
-                            // NEVER paint Android View backgrounds over their internal AndroidView / EditText wrappers!
-                            if (dialog.javaClass.name.contains("LightPublish", ignoreCase = true) ||
+                            // and full-screen transparent interactive overlays (e.g. Coin throw dialog with white text over dark scrim):
+                            // NEVER paint Android View sheet backgrounds over them!
+                            BiliIdCache.ensureInitialized(ctx.resources)
+                            val isCoinOverlay = dialog.javaClass.name.contains("Coin", ignoreCase = true) ||
+                                (BiliIdCache.coinHelp != 0 && content.findViewById<View>(BiliIdCache.coinHelp) != null) ||
+                                (BiliIdCache.coinLottie != 0 && content.findViewById<View>(BiliIdCache.coinLottie) != null) ||
+                                (BiliIdCache.coinOne != 0 && content.findViewById<View>(BiliIdCache.coinOne) != null)
+                            if (isCoinOverlay ||
+                                dialog.javaClass.name.contains("LightPublish", ignoreCase = true) ||
                                 containsComposeTree(content)
                             ) {
                                 return@runCatching
@@ -2122,6 +2145,50 @@ object Md3SurfaceAndOverlayHook {
             }
         )
 
+        fun isDarkPlayerContext(ctx: android.content.Context): Boolean {
+            var cur: android.content.Context? = ctx
+            var guard = 0
+            while (cur != null && guard < 8) {
+                if (cur is Activity) {
+                    val cn = cur.javaClass.name
+                    return PLAYER_ACTIVITY_KEYWORDS.any { cn.contains(it, ignoreCase = true) }
+                }
+                cur = (cur as? android.content.ContextWrapper)?.baseContext
+                guard++
+            }
+            return false
+        }
+
+        fun hasStyledInnerCard(root: View, depth: Int = 0): Boolean {
+            if (depth > 3 || root !is ViewGroup) return false
+            for (i in 0 until root.childCount) {
+                val c = root.getChildAt(i)
+                if (c.visibility != View.VISIBLE) continue
+                val bg = c.background
+                val visibleBg = bg != null && (bg !is ColorDrawable || bg.alpha > 16)
+                if (visibleBg && c is ViewGroup) return true
+                if (c is ViewGroup && hasStyledInnerCard(c, depth + 1)) return true
+            }
+            return false
+        }
+
+        fun recolorPinkActionTexts(root: View, accentColor: Int, depth: Int = 0) {
+            if (depth > 5) return
+            if (root is android.widget.TextView) {
+                val tc = root.currentTextColor
+                val r = Color.red(tc)
+                val g = Color.green(tc)
+                val b = Color.blue(tc)
+                if (r > 195 && (r - g) > 50 && b > 85) {
+                    root.setTextColor(accentColor)
+                }
+            } else if (root is ViewGroup) {
+                for (i in 0 until root.childCount) {
+                    recolorPinkActionTexts(root.getChildAt(i), accentColor, depth + 1)
+                }
+            }
+        }
+
         val popupHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (!shouldStyleOverlays()) return
@@ -2129,11 +2196,28 @@ object Md3SurfaceAndOverlayHook {
                 val content = popup.contentView ?: return
                 val ctx = content.context ?: return
                 val settings = ModuleConfig.current
-                val scheme = ThemeColorHook.currentScheme(ctx)
+                val isDarkHost = isDarkPlayerContext(ctx)
+                val scheme = ThemeColorHook.currentScheme(ctx, forceDark = if (isDarkHost) true else null)
                 val density = ctx.resources.displayMetrics.density
                 val radiusPx = (if (settings.isMd3) 12f else 20f) * density
 
                 runCatching {
+                    // Always harmonize hardcoded pink action links inside floating Snackbars/Popups
+                    // (e.g. "已加入默认收藏夹 | 修改收藏夹") to the active theme accent!
+                    recolorPinkActionTexts(content, scheme.primary)
+
+                    // Prevent double-boxed white outer wrapper around floating Snackbars/Toasts whose
+                    // outer `content` is an intentionally transparent margin wrapper over a styled inner card!
+                    val contentBg = content.background
+                    val contentHasBg = contentBg != null && (contentBg !is ColorDrawable || contentBg.alpha > 16)
+                    if (!contentHasBg && hasStyledInnerCard(content)) {
+                        return@runCatching
+                    }
+                    // Also skip painting light popup chrome inside dark fullscreen/Story player windows
+                    if (isDarkHost && !contentHasBg) {
+                        return@runCatching
+                    }
+
                     val menuBg = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = radiusPx
@@ -2155,11 +2239,7 @@ object Md3SurfaceAndOverlayHook {
                     popup.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                     popup.elevation = (if (settings.isMd3) 3f else 10f) * density
                     content.background = menuBg
-                    content.outlineProvider = object : ViewOutlineProvider() {
-                        override fun getOutline(view: View, outline: Outline) {
-                            outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
-                        }
-                    }
+                    content.outlineProvider = sharedRoundOutline(radiusPx)
                     content.clipToOutline = true
                 }
             }

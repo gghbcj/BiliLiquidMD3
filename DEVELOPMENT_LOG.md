@@ -2,8 +2,8 @@
 
 > **目标应用**：哔哩哔哩国际版 `com.bilibili.app.in`（`3.20.4`）  
 > **模块包名**：`io.github.bililiquidmd3`（LSPosed / Xposed 模块）  
-> **当前版本**：`v2.9.0-bili3.20.4`（`versionCode = 290`，`minSdk 29` / `targetSdk 35`）  
-> **当前产物**：`dist/BiliLiquidMD3-v2.9.0-bili3.20.4.apk`  
+> **当前版本**：`v2.9.2-bili3.20.4`（`versionCode = 292`，`minSdk 29` / `targetSdk 35`）  
+> **当前产物**：`dist/BiliLiquidMD3-v2.9.2-bili3.20.4.apk`  
 > **更新日期**：2026-12-12
 
 ---
@@ -130,6 +130,11 @@
   - **设置页预览舞台同步 120Hz 物理引擎（`LiquidPreviewStage`）**：将实时预览舞台升级接入与宿主完全一致的 `BottomBarSpringController`、`VelocityTracker` 与 ColorOS 17 360° 二维可拖动回弹 + 轻触感震动，支持在设置页直接把玩 MD3（贴底/悬浮）与 Liquid Glass 同款手感。
   - **「我的」页浅色/深色大会员横幅全主题色统一**：隐藏浅色模式残留的粉色 `@id/shadow` 发光层，按当前主题色板重绘浅色卡片底色与文字，并对左侧粉色「大」徽章圆图标实施选择性粉色像素重着色（保留纯白「大」字，圆底同步为主题主色）。
   - **正式 Release 签名与开源门面升级**：本机配置 RSA-4096 PKCS12 独立正式签名密钥（`release.jks` + `keystore.properties`，严格 `.gitignore` 隔离）并全面升级 `README.md` 文档门面。
+- `v2.9.1`：
+  - **修复投币全屏互动弹窗底部被误涂浅色圆角白底（白字叠白底看不清）**：在 `Md3SurfaceAndOverlayHook.hookDialogsAndPopups` 精准排除投币弹窗（`Coin` 类名及 `@id/coin_help` / `@id/coin_lottie` / `@id/coin_one`），并在 `peelTransparentShell` 末尾增加透明浮层守卫（严禁给原本全透明的非 `design_bottom_sheet` 底部栏刷上实底），彻底恢复投币页深色通透蒙层与清晰白字。
+- `v2.9.2`：
+  - **修复收藏提示条双层套娃白框、竖屏黑页白框与「修改收藏夹」残留粉色**：`PopupWindow` Hook 新增透明外包装壳防套娃判定（`!contentHasBg && hasStyledInnerCard` 直接跳过外层涂色）、竖屏/全屏深色播放页暗色上下文识别，并自动将悬浮条内粉色行动链接（「修改收藏夹」）同步为主题主色。
+  - **修复「选择收藏夹」弹窗底部「完成」按钮被涂成独立 28dp 圆角半透明条**：修正 `peelTransparentShell` 的子面板选择策略（改按高度占比 `>= 35%` 选主面板，并在检测到多块上下堆叠实体面板时放弃拆涂），彻底恢复底部「完成」栏与主面板的一体化衔接。
 
 ---
 

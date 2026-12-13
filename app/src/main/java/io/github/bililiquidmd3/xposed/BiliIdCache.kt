@@ -74,6 +74,9 @@ object BiliIdCache {
     @Volatile var designBottomSheet: Int = 0; private set
     @Volatile var touchOutside: Int = 0; private set
     @Volatile var titleContainer: Int = 0; private set
+    @Volatile var coinHelp: Int = 0; private set
+    @Volatile var coinLottie: Int = 0; private set
+    @Volatile var coinOne: Int = 0; private set
 
     // v2.5.0 verified IDs: Comment input/sheet, Video detail interactive bar, Player management drawer
     @Volatile var inputContainer: Int = 0; private set
@@ -185,6 +188,9 @@ object BiliIdCache {
             designBottomSheet = res.getIdentifier("design_bottom_sheet", "id", pkg)
             touchOutside = res.getIdentifier("touch_outside", "id", pkg)
             titleContainer = res.getIdentifier("title_container", "id", pkg)
+            coinHelp = res.getIdentifier("coin_help", "id", pkg)
+            coinLottie = res.getIdentifier("coin_lottie", "id", pkg)
+            coinOne = res.getIdentifier("coin_one", "id", pkg)
 
             inputContainer = res.getIdentifier("input_container", "id", pkg)
             editContainer = res.getIdentifier("edit_container", "id", pkg)

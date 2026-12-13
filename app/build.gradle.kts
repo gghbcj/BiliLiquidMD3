@@ -20,8 +20,8 @@ android {
         applicationId = "io.github.bililiquidmd3"
         minSdk = 29
         targetSdk = 35
-        versionCode = 290
-        versionName = "2.9.0-bili3.20.4"
+        versionCode = 292
+        versionName = "2.9.2-bili3.20.4"
     }
 
     signingConfigs {
