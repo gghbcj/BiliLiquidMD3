@@ -59,4 +59,10 @@ cp keystore.properties.example keystore.properties
 
 ## 开发文档与演进日志
 
-完整架构红线、逆向 ID 映射清单、版本演进（`v1.0.0` → `v2.9.0`）与排障记录见 [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)。
+完整架构红线、逆向 ID 映射清单、版本演进（`v1.0.0` → `v2.9.2`）与排障记录见 [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)。
+
+---
+
+## 说明
+
+本项目由个人主导产品设计、视觉审美、手感调优与多轮真机实测验收，代码实现与逆向分析在 AI 编程助手协作下完成。
