@@ -2,8 +2,8 @@
 
 > **目标应用**：哔哩哔哩国际版 `com.bilibili.app.in`（`3.20.4`）  
 > **模块包名**：`io.github.bililiquidmd3`（LSPosed / Xposed 模块）  
-> **当前版本**：`v2.9.2-bili3.20.4`（`versionCode = 292`，`minSdk 29` / `targetSdk 35`）  
-> **当前产物**：`dist/BiliLiquidMD3-v2.9.2-bili3.20.4.apk`  
+> **当前版本**：`v2.9.3-bili3.20.4`（`versionCode = 293`，`minSdk 29` / `targetSdk 35`）  
+> **当前产物**：`dist/BiliLiquidMD3-v2.9.3-bili3.20.4.apk`  
 > **更新日期**：2026-12-12
 
 ---
@@ -135,6 +135,9 @@
 - `v2.9.2`：
   - **修复收藏提示条双层套娃白框、竖屏黑页白框与「修改收藏夹」残留粉色**：`PopupWindow` Hook 新增透明外包装壳防套娃判定（`!contentHasBg && hasStyledInnerCard` 直接跳过外层涂色）、竖屏/全屏深色播放页暗色上下文识别，并自动将悬浮条内粉色行动链接（「修改收藏夹」）同步为主题主色。
   - **修复「选择收藏夹」弹窗底部「完成」按钮被涂成独立 28dp 圆角半透明条**：修正 `peelTransparentShell` 的子面板选择策略（改按高度占比 `>= 35%` 选主面板，并在检测到多块上下堆叠实体面板时放弃拆涂），彻底恢复底部「完成」栏与主面板的一体化衔接。
+- `v2.9.3`：
+  - **居中确认弹窗按钮升级为 iOS 26 风格独立圆角胶囊（带边距）**：新增 `polishCenterDialogButtons()`，清除「确认删除选中的视频?」等居中弹窗内原生纯白直角按钮背景与硬分割线，改造成与外层 28dp 圆角同心呼应的 `22dp` 独立胶囊按钮（中性柔和「取消」胶囊 + 柔光醒目红「删除」/ 主题主色主操作胶囊 + 四周对称留白与 `10dp` 间距），彻底告别直角贴底被裁切。
+  - **彻底修复「稍后再看」「历史记录」等二级页顶栏与状态栏重叠**：将 `applySystemBars()` 的 `setDecorFitsSystemWindows(false)` 改为精准白名单（仅首页 `MainActivityV2` 与个人空间 `AuthorSpaceActivity` 全屏穿透），其余二级页保持 `decorFitsSystemWindows = true` 并以 `scheme.surface` 无缝同色填充状态栏，既保持沉浸一体又彻底杜绝「取消管理」等顶栏按钮被状态栏图标遮挡。
 
 ---
 

@@ -256,6 +256,12 @@ object Md3SurfaceAndOverlayHook {
         )
     }
 
+    private val FULL_BLEED_EDGE_ACTIVITIES = listOf(
+        "tv.danmaku.bili.MainActivityV2",
+        "tv.danmaku.bili.fakepage.FakeMainActivityV2",
+        "com.bilibili.app.authorspace.ui.AuthorSpaceActivity"
+    )
+
     private fun applySystemBars(activity: Activity) {
         val settings = ModuleConfig.current
         if (!settings.enabled || !settings.edgeToEdge) return
@@ -264,16 +270,23 @@ object Md3SurfaceAndOverlayHook {
 
         runCatching {
             val window = activity.window ?: return
-            // Use TRUE Bilibili in-app night mode detection (fixes black status bar text in dark mode!)
             val isDark = ThemeColorHook.isBilibiliNightMode(activity)
             val scheme = ThemeColorHook.currentScheme(activity, forceDark = isDark)
-            // Paint window background with current surface so edge-to-edge status bar area NEVER shows black in light mode!
+            val isFullBleed = FULL_BLEED_EDGE_ACTIVITIES.any { actName.equals(it, ignoreCase = true) }
+
             window.setBackgroundDrawable(ColorDrawable(scheme.surface))
             window.decorView.setBackgroundColor(scheme.surface)
+
+            // Only draw behind system bars on verified full-bleed pages (MainActivityV2 with floating glass bar,
+            // AuthorSpaceActivity with header cover). Secondary pages like WatchLater ("稍后再看") and History
+            // ("历史记录") do NOT reserve top status-bar insets natively, so forcing decorFitsSystemWindows=false
+            // caused their top toolbars ("取消管理", search/edit icons) to collide with the status bar!
+            // Using surface-matched statusBarColor with decorFitsSystemWindows=true keeps them visually seamless
+            // while guaranteeing zero overlap across ALL secondary activities.
             @Suppress("DEPRECATION")
-            window.statusBarColor = Color.TRANSPARENT
+            window.statusBarColor = if (isFullBleed) Color.TRANSPARENT else scheme.surface
             @Suppress("DEPRECATION")
-            window.navigationBarColor = Color.TRANSPARENT
+            window.navigationBarColor = if (isFullBleed) Color.TRANSPARENT else scheme.surface
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 window.isNavigationBarContrastEnforced = false
                 @Suppress("DEPRECATION")
@@ -281,17 +294,20 @@ object Md3SurfaceAndOverlayHook {
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 @Suppress("DEPRECATION")
-                window.setDecorFitsSystemWindows(false)
+                window.setDecorFitsSystemWindows(!isFullBleed)
                 val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                     WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
                 val appearance = if (!isDark) mask else 0
                 window.insetsController?.setSystemBarsAppearance(appearance, mask)
             } else {
                 @Suppress("DEPRECATION")
-                var flags = window.decorView.systemUiVisibility or
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                var flags = window.decorView.systemUiVisibility
+                if (isFullBleed) {
+                    flags = flags or
+                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                }
                 @Suppress("DEPRECATION")
                 if (!isDark) {
                     flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
@@ -2115,6 +2131,13 @@ object Md3SurfaceAndOverlayHook {
                             }
                             target.clipToOutline = true
 
+                            // Style center confirmation dialog buttons as iOS 26 / M3 Expressive floating
+                            // rounded capsule pills with balanced inset margins (eliminates harsh opaque white
+                            // rectangular buttons clipped by the outer 28dp dialog corner radius!)
+                            if (!isBottomSheet && target is ViewGroup) {
+                                runCatching { polishCenterDialogButtons(target, scheme, settings, density) }
+                            }
+
                             // Only insert MD3 drag handle when the sheet doesn't already have a native top drag handle anywhere in its top 48dp
                             if (settings.isMd3 && isBottomSheet && target is LinearLayout &&
                                 target.orientation == LinearLayout.VERTICAL &&
@@ -2266,6 +2289,176 @@ object Md3SurfaceAndOverlayHook {
                 Int::class.javaPrimitiveType,
                 popupHook
             )
+        }
+    }
+
+    /**
+     * Converts harsh opaque rectangular bottom buttons inside centered alert/confirmation dialogs
+     * (e.g. WatchLater "确认删除选中的视频? [取消] [删除]") into concentric iOS 26-style rounded
+     * capsule buttons with clean breathing margins and subtle press feedback.
+     */
+    private fun polishCenterDialogButtons(
+        root: ViewGroup,
+        scheme: Md3ColorScheme,
+        settings: io.github.bililiquidmd3.config.ModuleSettings,
+        density: Float
+    ) {
+        val dp = { v: Float -> (v * density).toInt() }
+        val actionKeywords = listOf(
+            "取消", "删除", "确定", "确认", "知道了", "好的", "清空", "移除", "退出",
+            "暂不", "关闭", "重试", "继续", "放弃", "保留", "允许", "拒绝", "卸载",
+            "Cancel", "Delete", "OK", "Confirm", "Remove", "Done"
+        )
+        val destructiveKeywords = listOf("删除", "清空", "移除", "退出登录", "注销", "Delete", "Remove", "Clear")
+        val cancelKeywords = listOf("取消", "暂不", "关闭", "放弃", "保留", "否", "拒绝", "Cancel")
+
+        fun isActionButton(v: View): Boolean {
+            if (v.visibility != View.VISIBLE || v !is android.widget.TextView) return false
+            val txt = v.text?.toString()?.trim() ?: return false
+            if (txt.isEmpty() || txt.length > 8) return false
+            return (v is android.widget.Button) ||
+                v.isClickable ||
+                actionKeywords.any { txt.equals(it, ignoreCase = true) || txt.contains(it) }
+        }
+
+        // Locate the bottom-most horizontal row containing 1..3 action buttons
+        var buttonRow: ViewGroup? = null
+        var bestDepth = -1
+        fun findRow(vg: ViewGroup, depth: Int) {
+            if (depth > 4) return
+            var btnCount = 0
+            for (i in 0 until vg.childCount) {
+                if (isActionButton(vg.getChildAt(i))) btnCount++
+            }
+            if (btnCount in 1..3 && depth >= bestDepth) {
+                val isHoriz = (vg is LinearLayout && vg.orientation == LinearLayout.HORIZONTAL) ||
+                    (vg !is LinearLayout && btnCount >= 2)
+                if (isHoriz || (btnCount == 1 && vg.height in dp(36f)..dp(72f))) {
+                    buttonRow = vg
+                    bestDepth = depth
+                }
+            }
+            for (i in 0 until vg.childCount) {
+                val c = vg.getChildAt(i)
+                if (c is ViewGroup) findRow(c, depth + 1)
+            }
+        }
+        findRow(root, 0)
+        val row = buttonRow ?: return
+
+        // Hide thin horizontal divider directly above the button row (1-3dp)
+        (row.parent as? ViewGroup)?.let { rowParent ->
+            val idx = rowParent.indexOfChild(row)
+            if (idx > 0) {
+                val prev = rowParent.getChildAt(idx - 1)
+                if (prev != null && prev !is ViewGroup && prev !is android.widget.TextView &&
+                    prev.height in 1..dp(3f)
+                ) {
+                    prev.visibility = View.GONE
+                }
+            }
+            // Clear opaque flat white background on intermediate button-row wrapper
+            if (rowParent !== root) {
+                rowParent.background = null
+                rowParent.setBackgroundColor(Color.TRANSPARENT)
+            }
+        }
+
+        row.background = null
+        row.setBackgroundColor(Color.TRANSPARENT)
+        if (row.paddingLeft < dp(14f) || row.paddingRight < dp(14f) || row.paddingBottom < dp(14f)) {
+            row.setPadding(
+                maxOf(row.paddingLeft, dp(16f)),
+                maxOf(row.paddingTop, dp(6f)),
+                maxOf(row.paddingRight, dp(16f)),
+                maxOf(row.paddingBottom, dp(16f))
+            )
+        }
+        // Clear any leftover opaque padding on root's non-row direct containers? Keep clean bottom breathing room.
+        if (root.paddingBottom < dp(4f) && row.paddingBottom < dp(12f)) {
+            root.setPadding(root.paddingLeft, root.paddingTop, root.paddingRight, dp(14f))
+        }
+
+        val buttons = mutableListOf<android.widget.TextView>()
+        for (i in 0 until row.childCount) {
+            val c = row.getChildAt(i)
+            if (isActionButton(c)) {
+                buttons += c as android.widget.TextView
+            } else if (c !is ViewGroup && c.width in 1..dp(3f)) {
+                // Hide vertical divider line between Cancel and Delete
+                c.visibility = View.GONE
+            }
+        }
+        if (buttons.isEmpty()) return
+
+        val pillRadius = 22f * density
+        val gapHalf = dp(5f)
+        val btnHeight = dp(44f)
+        val destructiveColor = if (scheme.isDark) Color.parseColor("#FF6961") else Color.parseColor("#E53935")
+
+        buttons.forEachIndexed { idx, btn ->
+            val txt = btn.text?.toString()?.trim() ?: ""
+            val isDestructive = destructiveKeywords.any { txt.contains(it, ignoreCase = true) }
+            val isCancel = cancelKeywords.any { txt.equals(it, ignoreCase = true) || txt.contains(it, ignoreCase = true) }
+            val isPrimary = !isCancel && (buttons.size == 1 || idx == buttons.lastIndex)
+
+            val fillColor: Int
+            val textColor: Int
+            when {
+                isDestructive -> {
+                    fillColor = Md3ColorScheme.withAlpha(destructiveColor, if (scheme.isDark) 0.22f else 0.13f)
+                    textColor = destructiveColor
+                }
+                isPrimary -> {
+                    fillColor = if (settings.isMd3) {
+                        scheme.primary
+                    } else {
+                        Md3ColorScheme.withAlpha(scheme.primary, if (scheme.isDark) 0.26f else 0.15f)
+                    }
+                    textColor = if (settings.isMd3) scheme.onPrimary else scheme.primary
+                }
+                else -> {
+                    fillColor = if (scheme.isDark) {
+                        Md3ColorScheme.withAlpha(Color.WHITE, 0.14f)
+                    } else {
+                        Md3ColorScheme.withAlpha(Color.BLACK, 0.07f)
+                    }
+                    textColor = scheme.onSurface
+                }
+            }
+
+            val pillBg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = pillRadius
+                setColor(fillColor)
+                if (!settings.isMd3) {
+                    setStroke(
+                        (0.75f * density).toInt().coerceAtLeast(1),
+                        Md3ColorScheme.withAlpha(Color.WHITE, if (scheme.isDark) 0.16f else 0.55f)
+                    )
+                }
+            }
+
+            btn.background = pillBg
+            btn.foreground = createPressFeedbackDrawable(scheme, settings.isMd3, pillRadius)
+            btn.setTextColor(textColor)
+            btn.paint.isFakeBoldText = isPrimary || isDestructive
+            btn.gravity = Gravity.CENTER
+            btn.minHeight = btnHeight
+            btn.minimumHeight = btnHeight
+            btn.setPadding(dp(12f), 0, dp(12f), 0)
+            btn.outlineProvider = sharedRoundOutline(pillRadius)
+            btn.clipToOutline = true
+
+            val lp = btn.layoutParams as? ViewGroup.MarginLayoutParams
+            if (lp != null) {
+                lp.height = btnHeight
+                if (buttons.size > 1) {
+                    if (idx > 0) lp.leftMargin = maxOf(lp.leftMargin, gapHalf)
+                    if (idx < buttons.lastIndex) lp.rightMargin = maxOf(lp.rightMargin, gapHalf)
+                }
+                btn.layoutParams = lp
+            }
         }
     }
 }

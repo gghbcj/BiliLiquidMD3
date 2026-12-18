@@ -24,7 +24,7 @@
 
 ## 安装与使用
 
-1. 前往 [Releases](https://github.com/gghbcj/BiliLiquidMD3/releases) 下载最新正式签名 APK：`BiliLiquidMD3-v2.9.2-bili3.20.4.apk`。
+1. 前往 [Releases](https://github.com/gghbcj/BiliLiquidMD3/releases) 下载最新正式签名 APK：`BiliLiquidMD3-v2.9.3-bili3.20.4.apk`。
    > **提示**：自 `v2.9.0` 起已切换为独立固定 Release 签名；若此前安装过早期测试签名版本，请先卸载旧版再安装 `v2.9.0`（后续版本均可无缝覆盖升级）。
 2. 在 **LSPosed Manager** 中启用 **BiliLiquid MD3**，勾选作用域 **`com.bilibili.app.in`**。
 3. 打开 **BiliLiquid MD3** 设置页：
